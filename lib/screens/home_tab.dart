@@ -1,0 +1,857 @@
+// lib/screens/home_tab.dart
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import '../models/api_result.dart';
+import '../models/app_file.dart';
+import '../services/api_service.dart';
+import '../theme/app_colors.dart';
+import '../theme/app_tokens.dart';
+import '../widgets/file_list_item.dart';
+
+import '../widgets/server_status_badge.dart';
+import '../widgets/storage_card.dart';
+import 'file_browser_screen.dart';
+import 'file_details_sheet.dart';
+
+class HomeTab extends StatefulWidget {
+  const HomeTab({super.key});
+
+  @override
+  State<HomeTab> createState() => _HomeTabState();
+}
+
+class _HomeTabState extends State<HomeTab> {
+  late Future<Map<String, double>?> _storageFuture;
+  late Future<List<AppFile>> _recentFilesFuture;
+  late Future<ApiResult<Map<String, dynamic>>> _sysInfoFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshData();
+  }
+
+  void _refreshData() {
+    setState(() {
+      _storageFuture = ApiService.fetchStorage();
+      _recentFilesFuture = ApiService.fetchFiles();
+      _sysInfoFuture = ApiService.fetchSystemInfoResult();
+    });
+  }
+
+  String _getGreeting() {
+    final hour = DateTime.now().hour;
+
+    if (hour < 12) return 'GOOD MORNING';
+    if (hour < 17) return 'GOOD AFTERNOON';
+
+    return 'GOOD EVENING';
+  }
+
+  // ------------------------------------------------------------
+  // CONNECTION STATUS
+  // ------------------------------------------------------------
+
+  /// What the system-info probe actually established.
+  ///
+  /// `info != null` conflated three different situations: the probe
+  /// has not answered yet, the laptop could not be reached, and the
+  /// laptop answered but refused. While the future was still pending
+  /// this returned false, so the dashboard flashed OFFLINE on every
+  /// open before settling. Now pending is its own state.
+  ServerStatus _statusFor(
+    AsyncSnapshot<ApiResult<Map<String, dynamic>>> snapshot,
+  ) {
+    if (snapshot.connectionState == ConnectionState.waiting) {
+      return ServerStatus.checking;
+    }
+
+    final result = snapshot.data;
+
+    if (result == null) return ServerStatus.checking;
+
+    if (result.isSuccess) return ServerStatus.online;
+
+    final failure = result.failure!;
+
+    switch (failure.kind) {
+      case FailureKind.unauthorized:
+      case FailureKind.forbidden:
+      case FailureKind.planLimit:
+        return ServerStatus.blocked;
+      default:
+        return ServerStatus.unreachable;
+    }
+  }
+
+  /// Small labelled status pill used in the header and the laptop card.
+  Widget _buildConnectionPill({
+    required bool compact,
+    required ServerStatus status,
+  }) {
+    final Color color;
+    final String longLabel;
+    final String shortLabel;
+
+    switch (status) {
+      case ServerStatus.online:
+        color = AppColors.success;
+        longLabel = 'ONLINE';
+        shortLabel = 'Connected';
+        break;
+      case ServerStatus.blocked:
+        color = AppColors.warning;
+        longLabel = 'ACTION NEEDED';
+        shortLabel = 'Action needed';
+        break;
+      case ServerStatus.unreachable:
+        color = AppColors.danger;
+        longLabel = 'OFFLINE';
+        shortLabel = 'Offline';
+        break;
+      case ServerStatus.checking:
+        color = const Color.fromARGB(255, 255, 255, 255);
+        longLabel = 'CHECKING\u2026';
+        shortLabel = 'Checking\u2026';
+        break;
+    }
+
+    if (compact) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              longLabel,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 9,
+                fontWeight: FontWeight.w700,
+                letterSpacing: .5,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        Icon(Icons.circle, color: color, size: 7),
+        const SizedBox(width: 6),
+        Text(
+          shortLabel,
+          style: const TextStyle(
+            color: AppColors.textSecondary,
+            fontSize: 12,
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: () async => _refreshData(),
+          color: AppColors.accent,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.xl,
+              AppSpacing.md,
+              AppSpacing.xl,
+              AppSpacing.xxl,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // =========================================================
+                // HEADER
+                // =========================================================
+
+                Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: AppColors.accent,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.cloud_rounded,
+                        color: Colors.black,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'J-Cloud',
+                        style: TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    FutureBuilder<ApiResult<Map<String, dynamic>>>(
+                      future: _sysInfoFuture,
+                      builder: (context, snapshot) {
+                        return _buildConnectionPill(
+                          compact: true,
+                          status: _statusFor(snapshot),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 32),
+
+                // =========================================================
+                // GREETING
+                // =========================================================
+
+                FutureBuilder<ApiResult<Map<String, dynamic>>>(
+                  future: _sysInfoFuture,
+                  builder: (context, snapshot) {
+                    final info = snapshot.data?.data;
+
+                    final username =
+                        info?['username']?.toString().toUpperCase() ?? 'USER';
+
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${_getGreeting()}, $username',
+                          style: const TextStyle(
+                            color: AppColors.accent,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 1.3,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                      ],
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 24),
+
+                // =========================================================
+                // CONNECTION CARD
+                // =========================================================
+
+                FutureBuilder<ApiResult<Map<String, dynamic>>>(
+                  future: _sysInfoFuture,
+                  builder: (context, snapshot) {
+                    // "Connected Laptop" as a fallback name asserted a
+                    // connection that may not exist. Stay neutral until
+                    // the laptop actually names itself.
+                    final laptopName =
+                        snapshot.data?.data?['laptop_name']?.toString() ??
+                            'Your laptop';
+                    return _DashboardCard(
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: AppColors.background,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(
+                              Icons.computer_rounded,
+                              color: AppColors.accent,
+                              size: 23,
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  laptopName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: AppColors.textPrimary,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                _buildConnectionPill(
+                                  compact: false,
+                                  status: _statusFor(snapshot),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(
+                            Icons.chevron_right_rounded,
+                            color: AppColors.textTertiary,
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 24),
+
+                // =========================================================
+                // STORAGE
+                // =========================================================
+
+                const _SectionTitle(
+                  title: 'Storage',
+                ),
+
+                const SizedBox(height: 10),
+
+                FutureBuilder<Map<String, double>?>(
+                  future: _storageFuture,
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState == ConnectionState.waiting) {
+                      return const ContainerSkeleton(
+                        height: 150,
+                      );
+                    }
+
+                    // Only show a figure when the laptop actually
+                    // reported one; never invent a total.
+                    final hasData = snapshot.data != null;
+
+                    final used = snapshot.data?['usedGb'] ?? 0.0;
+
+                    final total = snapshot.data?['totalGb'] ?? 0.0;
+
+                    return StorageCard(
+                      usedGb: used,
+                      totalGb: total,
+                      hasData: hasData,
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 28),
+
+                // =========================================================
+                // QUICK ACCESS
+                // =========================================================
+
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const _SectionTitle(
+                      title: 'Quick access',
+                    ),
+                    GestureDetector(
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const FileBrowserScreen(
+                              embedded: false,
+                            ),
+                          ),
+                        );
+                      },
+                      child: const Row(
+                        children: [
+                          Text(
+                            'View all',
+                            style: TextStyle(
+                              color: AppColors.accent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: AppColors.accent,
+                            size: 17,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 12),
+
+                GridView.count(
+                  crossAxisCount: 2,
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  childAspectRatio: 1.55,
+                  children: [
+                    _QuickAccessCard(
+                      icon: Icons.description_outlined,
+                      title: 'Documents',
+                      onTap: () => _openCategory('Documents'),
+                    ),
+                    _QuickAccessCard(
+                      icon: Icons.image_outlined,
+                      title: 'Pictures',
+                      onTap: () => _openCategory('Pictures'),
+                    ),
+                    _QuickAccessCard(
+                      icon: Icons.video_library_outlined,
+                      title: 'Videos',
+                      onTap: () => _openCategory('Videos'),
+                    ),
+                    _QuickAccessCard(
+                      icon: Icons.folder_outlined,
+                      title: 'Other files',
+                      onTap: () => _openCategory('Other files'),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 28),
+
+                // =========================================================
+                // RECENT FILES
+                // =========================================================
+
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const _SectionTitle(
+                      title: 'Recent files',
+                    ),
+                    GestureDetector(
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const FileBrowserScreen(
+                              embedded: false,
+                            ),
+                          ),
+                        );
+                      },
+                      child: const Row(
+                        children: [
+                          Text(
+                            'View all',
+                            style: TextStyle(
+                              color: AppColors.accent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: AppColors.accent,
+                            size: 17,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 10),
+
+                FutureBuilder<List<AppFile>>(
+                  future: _recentFilesFuture,
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState == ConnectionState.waiting) {
+                      return const Column(
+                        children: [
+                          ContainerSkeleton(height: 60),
+                          SizedBox(height: 8),
+                          ContainerSkeleton(height: 60),
+                        ],
+                      );
+                    }
+
+                    final items = snapshot.data ?? [];
+
+                    if (items.isEmpty) {
+                      return const Padding(
+                        padding: EdgeInsets.symmetric(
+                          vertical: 20,
+                        ),
+                        child: Center(
+                          child: Text(
+                            'No files found',
+                            style: TextStyle(
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+
+                    // -------------------------------------------------
+                    // RECENTS, BY MODIFIED TIME
+                    //
+                    // The server returns files sorted by name, so taking
+                    // the first five is NOT "recent". Sort by modified
+                    // time descending (newest first) before capping.
+                    // Entirely client-side: the server already sends
+                    // modified_time for every entry.
+                    // -------------------------------------------------
+
+                    final sorted = List<AppFile>.from(items)
+                      ..sort(
+                        (a, b) => b.modified.compareTo(a.modified),
+                      );
+
+                    final recentList = sorted.take(5).toList();
+
+                    return ListView.separated(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: recentList.length,
+                      separatorBuilder: (_, __) => const Divider(
+                        height: 1,
+                        color: AppColors.divider,
+                      ),
+                      itemBuilder: (context, i) {
+                        final file = recentList[i];
+
+                        return FileListItem(
+                          file: file,
+                          onTap: () {
+                            if (file.isFolder) {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => FileBrowserScreen(
+                                    directoryPath: file.path,
+                                    displayName: file.name,
+                                  ),
+                                ),
+                              );
+                            } else {
+                              showFileDetailsSheet(
+                                context,
+                                file,
+                                onChanged: _refreshData,
+                              );
+                            }
+                          },
+                        );
+                      },
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 24),
+
+                // =========================================================
+                // SECURITY BANNER
+                // =========================================================
+
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: AppColors.divider,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: AppColors.background,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.lock_outline_rounded,
+                          color: AppColors.accent,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Your files are protected',
+                              style: TextStyle(
+                                color: AppColors.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            SizedBox(height: 3),
+                            Text(
+                              'Your files stay on your connected device.',
+                              style: TextStyle(
+                                color: AppColors.textSecondary,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openCategory(String category) async {
+    try {
+      final result = await ApiService.fetchAllowedFoldersResult();
+
+      if (kDebugMode) {
+        print('QUICK ACCESS ALLOWED FOLDERS: $result');
+      }
+
+      if (!mounted) return;
+
+      if (result.isFailure) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(result.failure!.message)),
+        );
+        return;
+      }
+
+      final folders = result.data ?? <Map<String, dynamic>>[];
+
+      // "Other files" opens the main file browser.
+      if (category == 'Other files') {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => const FileBrowserScreen(
+              embedded: false,
+            ),
+          ),
+        );
+        return;
+      }
+
+      Map<String, dynamic>? folder;
+
+      for (final item in folders) {
+        final alias = (item['alias'] ?? '').toString();
+        if (alias.toLowerCase() == category.toLowerCase()) {
+          folder = item;
+          break;
+        }
+      }
+
+      if (folder == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '$category folder was not found in Allowed Folders.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      final path = (folder['path'] ?? '').toString();
+      if (path.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '$category folder has no valid path.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => FileBrowserScreen(
+            embedded: false,
+            directoryPath: path,
+            displayName: category,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to open $category.'),
+        ),
+      );
+    }
+  }
+}
+
+// =============================================================
+// DASHBOARD CARD
+// =============================================================
+
+class _DashboardCard extends StatelessWidget {
+  final Widget child;
+
+  const _DashboardCard({
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppColors.divider,
+        ),
+      ),
+      child: child,
+    );
+  }
+}
+
+// =============================================================
+// SECTION TITLE
+// =============================================================
+
+class _SectionTitle extends StatelessWidget {
+  final String title;
+
+  const _SectionTitle({
+    required this.title,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      title,
+      style: const TextStyle(
+        color: AppColors.textPrimary,
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+  }
+}
+
+// =============================================================
+// QUICK ACCESS CARD
+// =============================================================
+
+class _QuickAccessCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final VoidCallback onTap;
+
+  const _QuickAccessCard({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: AppColors.divider,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: AppColors.background,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                icon,
+                color: AppColors.accent,
+                size: 20,
+              ),
+            ),
+            const SizedBox(height: 9),
+            Text(
+              title,
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// =============================================================
+// SKELETON
+// =============================================================
+
+class ContainerSkeleton extends StatelessWidget {
+  final double height;
+
+  const ContainerSkeleton({
+    super.key,
+    required this.height,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      height: height,
+      decoration: BoxDecoration(
+        color: AppColors.surface.withAlpha(128),
+        borderRadius: BorderRadius.circular(
+          AppRadius.lg,
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,261 @@
+// lib/screens/devices_screen.dart
+import 'package:flutter/material.dart';
+
+import '../services/online_service.dart';
+import '../theme/app_colors.dart';
+import '../theme/app_tokens.dart';
+
+/// Device management (P5 #19).
+///
+/// Lists every laptop registered to the account and lets the user
+/// revoke one. Revocation is online-side only: the laptop drops its
+/// sessions on its next device-status check. Devices live on the
+/// Online Backend, so this screen uses the phone ACCOUNT session.
+class DevicesScreen extends StatefulWidget {
+  const DevicesScreen({super.key});
+
+  @override
+  State<DevicesScreen> createState() => _DevicesScreenState();
+}
+
+class _DevicesScreenState extends State<DevicesScreen> {
+  bool _loading = true;
+  List<dynamic> _devices = <dynamic>[];
+
+  // D06 (Batch 4b): why the list could not load, or null.
+  String? _loadError;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+    });
+
+    final result = await OnlineService.fetchDevicesResult();
+
+    if (!mounted) return;
+
+    setState(() {
+      _devices = result.orElse(<dynamic>[]);
+      _loadError = result.failure?.message;
+      _loading = false;
+    });
+  }
+
+  Future<void> _revoke(Map<String, dynamic> device) async {
+    final deviceId = device['device_id']?.toString() ?? '';
+    final name = device['device_name']?.toString() ?? 'This laptop';
+
+    if (deviceId.isEmpty) return;
+
+    // Captured before any await. Reaching for ScaffoldMessenger.of(context)
+    // after the confirmation dialog and the revoke request have both
+    // completed crosses two async gaps, and the screen can be gone by
+    // then. This is the D40 site the analyzer flagged at 83:44.
+    final messenger = ScaffoldMessenger.of(context);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: const Text(
+          'Revoke laptop?',
+          style: TextStyle(color: AppColors.textPrimary),
+        ),
+        content: Text(
+          '"$name" will no longer be able to connect to your account. '
+          'You can pair it again later.',
+          style: const TextStyle(color: AppColors.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text(
+              'Revoke',
+              style: TextStyle(color: AppColors.danger),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    final result = await OnlineService.revokeDeviceResult(deviceId);
+    final ok = result.isSuccess;
+
+    if (!mounted) return;
+
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Laptop revoked'
+              : (result.failure?.message ?? 'Could not revoke laptop'),
+        ),
+        backgroundColor: ok ? AppColors.surface : AppColors.danger,
+      ),
+    );
+
+    if (ok) {
+      _load();
+    }
+  }
+
+  String _statusLabel(dynamic status) {
+    final s = status?.toString().toLowerCase() ?? '';
+    if (s == 'active') return 'Active';
+    if (s == 'revoked') return 'Revoked';
+    return s.isEmpty ? 'Unknown' : s;
+  }
+
+  Color _statusColor(dynamic status) {
+    final s = status?.toString().toLowerCase() ?? '';
+    if (s == 'active') return AppColors.success;
+    if (s == 'revoked') return AppColors.danger;
+    return AppColors.textTertiary;
+  }
+
+  Widget _buildDeviceCard(Map<String, dynamic> device) {
+    final name = device['device_name']?.toString() ?? 'Laptop';
+    final localIp = device['local_ip']?.toString() ?? '';
+    final status = device['status'];
+    final isRevoked = status?.toString().toLowerCase() == 'revoked';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpacing.md),
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: AppColors.divider),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.laptop_mac_rounded,
+            color: AppColors.accent,
+            size: 24,
+          ),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Icon(Icons.circle, color: _statusColor(status), size: 7),
+                    const SizedBox(width: 6),
+                    Text(
+                      _statusLabel(status),
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                    if (localIp.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        '\u00b7 $localIp',
+                        style: const TextStyle(
+                          color: AppColors.textTertiary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (!isRevoked)
+            IconButton(
+              tooltip: 'Revoke',
+              icon: const Icon(
+                Icons.link_off_rounded,
+                color: AppColors.danger,
+                size: 20,
+              ),
+              onPressed: () => _revoke(device),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      appBar: AppBar(
+        backgroundColor: AppColors.background,
+        elevation: 0,
+        title: const Text('Devices'),
+      ),
+      body: _loading
+          ? const Center(
+              child: CircularProgressIndicator(color: AppColors.accent),
+            )
+          : RefreshIndicator(
+              onRefresh: _load,
+              color: AppColors.accent,
+              child: ListView(
+                padding: const EdgeInsets.all(AppSpacing.xl),
+                children: [
+                  if (_loadError != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 48),
+                      child: Column(
+                        children: [
+                          Text(
+                            _loadError!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: AppColors.danger),
+                          ),
+                          const SizedBox(height: AppSpacing.md),
+                          TextButton(
+                            onPressed: _load,
+                            child: const Text('Try again'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (_devices.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 48),
+                      child: Center(
+                        child: Text(
+                          'No laptops registered to your account yet.',
+                          style: TextStyle(color: AppColors.textSecondary),
+                        ),
+                      ),
+                    )
+                  else
+                    for (final d in _devices)
+                      if (d is Map<String, dynamic>) _buildDeviceCard(d),
+                ],
+              ),
+            ),
+    );
+  }
+}

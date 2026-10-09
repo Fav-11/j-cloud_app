@@ -1,0 +1,237 @@
+// lib/screens/transfers_screen.dart
+import 'package:flutter/material.dart';
+
+import '../services/transfer_manager.dart';
+import '../theme/app_colors.dart';
+import '../theme/app_tokens.dart';
+
+/// Dedicated view of every in-flight and recent transfer.
+///
+/// Reads the TransferManager singleton, so it always reflects the
+/// real queue regardless of which screen started the work.
+class TransfersScreen extends StatelessWidget {
+  const TransfersScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      appBar: AppBar(
+        backgroundColor: AppColors.background,
+        elevation: 0,
+        title: const Text('Transfers'),
+        actions: [
+          ValueListenableBuilder<List<TransferTask>>(
+            valueListenable: TransferManager.instance.tasks,
+            builder: (context, tasks, _) {
+              final hasFinished = tasks.any((t) => t.isFinished);
+
+              return TextButton(
+                onPressed: hasFinished
+                    ? TransferManager.instance.clearFinished
+                    : null,
+                child: const Text(
+                  'Clear finished',
+                  style: TextStyle(color: AppColors.accent),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+      body: ValueListenableBuilder<List<TransferTask>>(
+        valueListenable: TransferManager.instance.tasks,
+        builder: (context, tasks, _) {
+          if (tasks.isEmpty) {
+            return const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.swap_vert_rounded,
+                    size: 44,
+                    color: AppColors.textTertiary,
+                  ),
+                  SizedBox(height: AppSpacing.md),
+                  Text(
+                    'No transfers yet',
+                    style: TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          final active = tasks.where((t) => t.isActive).toList();
+          final finished = tasks.where((t) => t.isFinished).toList();
+
+          return ListView(
+            padding: const EdgeInsets.all(AppSpacing.xl),
+            children: [
+              if (active.isNotEmpty) ...[
+                const _SectionLabel('In progress'),
+                const SizedBox(height: AppSpacing.sm),
+                for (final t in active) _TransferTile(task: t),
+                const SizedBox(height: AppSpacing.xl),
+              ],
+              if (finished.isNotEmpty) ...[
+                const _SectionLabel('Completed'),
+                const SizedBox(height: AppSpacing.sm),
+                for (final t in finished) _TransferTile(task: t),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      text,
+      style: const TextStyle(
+        color: AppColors.textPrimary,
+        fontWeight: FontWeight.bold,
+        fontSize: 15,
+      ),
+    );
+  }
+}
+
+class _TransferTile extends StatelessWidget {
+  const _TransferTile({required this.task});
+
+  final TransferTask task;
+
+  IconData get _icon => task.isCloudSave
+      ? Icons.cloud_upload_rounded
+      : task.direction == TransferDirection.upload
+          ? Icons.upload_rounded
+          : Icons.download_rounded;
+
+  Color get _statusColor {
+    switch (task.status) {
+      case TransferStatus.completed:
+        return Colors.green;
+      case TransferStatus.failed:
+        return AppColors.danger;
+      case TransferStatus.cancelled:
+        return AppColors.textTertiary;
+      case TransferStatus.running:
+      case TransferStatus.queued:
+        return AppColors.accent;
+    }
+  }
+
+  String get _statusText {
+    switch (task.status) {
+      case TransferStatus.queued:
+        return 'Queued';
+      case TransferStatus.running:
+        return 'Transferring…';
+      case TransferStatus.completed:
+        // F10: say where a cloud save went.
+        return task.isCloudSave ? (task.notice ?? 'Completed') : 'Completed';
+      case TransferStatus.failed:
+        return task.error ?? 'Failed';
+      case TransferStatus.cancelled:
+        return 'Cancelled';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final showBar =
+        task.status == TransferStatus.running ||
+        task.status == TransferStatus.queued;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpacing.md),
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: AppColors.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(_icon, color: _statusColor, size: 20),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text(
+                  task.fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (task.isActive)
+                IconButton(
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    color: AppColors.textSecondary,
+                    size: 18,
+                  ),
+                  onPressed: () =>
+                      TransferManager.instance.cancel(task.id),
+                )
+              else
+                IconButton(
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: AppColors.textSecondary,
+                    size: 18,
+                  ),
+                  onPressed: () =>
+                      TransferManager.instance.clearTask(task.id),
+                ),
+            ],
+          ),
+          if (showBar) ...[
+            const SizedBox(height: AppSpacing.sm),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(
+                value: task.progress,
+                backgroundColor: AppColors.divider,
+                valueColor: const AlwaysStoppedAnimation<Color>(
+                  AppColors.accent,
+                ),
+                minHeight: 6,
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
+          Text(
+            task.totalBytes > 0
+                ? '${TransferManager.formatBytes(task.bytesTransferred)}'
+                      ' / ${TransferManager.formatBytes(task.totalBytes)}'
+                      ' · $_statusText'
+                : _statusText,
+            style: const TextStyle(
+              color: AppColors.textTertiary,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

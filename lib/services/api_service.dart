@@ -1,0 +1,4136 @@
+// lib/services/api_service.dart
+import 'dart:convert';
+import 'dart:io';
+import 'dart:async';
+import '../models/api_result.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../models/app_file.dart';
+import '../utils/app_log.dart';
+
+/// Result of asking the laptop to reactivate itself.
+class LaptopReactivateResult {
+  final bool success;
+  final String message;
+
+  const LaptopReactivateResult({
+    required this.success,
+    required this.message,
+  });
+}
+
+/// One page of a directory listing, with paging metadata.
+///
+/// The laptop returns total = the FULL number of entries in the
+/// directory, independent of the slice, so the UI can show
+/// "showing X of Y" and know when to stop loading more.
+class PagedFiles {
+  final List<AppFile> items;
+  final int total;
+  final int offset;
+  final int? limit;
+
+  /// True only when the laptop actually returned a `total`.
+  ///
+  /// server.py's browse_files returns {current_path, items} and nothing
+  /// else: no total, no limit, no offset. It also ignores the limit and
+  /// offset query parameters this client sends. So when this flag is
+  /// false the app has received the WHOLE directory in one response and
+  /// has no basis for claiming "showing 50 of 900" or offering a
+  /// "Load more" button. Recording that explicitly is what stops the UI
+  /// inventing paging that does not exist. See D02 / F3.
+  final bool serverPaginated;
+
+  const PagedFiles({
+    required this.items,
+    required this.total,
+    required this.offset,
+    this.limit,
+    this.serverPaginated = false,
+  });
+
+  /// True when more entries remain beyond this page.
+  ///
+  /// Always false when the server did not paginate, because in that
+  /// case there is no "beyond this page".
+  bool get hasMore => serverPaginated && offset + items.length < total;
+
+  static const PagedFiles empty = PagedFiles(
+    items: <AppFile>[],
+    total: 0,
+    offset: 0,
+  );
+}
+
+/// Result of a single-item file operation (rename, delete, create folder).
+///
+/// Carries the real reason a call failed - HTTP status plus the safe
+/// user-facing message the server returned - instead of collapsing every
+/// failure into a bare `false`.
+///
+/// Added alongside the existing bool-returning methods (which are
+/// unchanged); callers opt in by using the *Typed variants.
+class FileOpResult {
+  final bool success;
+
+  /// HTTP status code when a response was received, else null (network
+  /// failure or an exception before a response).
+  final int? statusCode;
+
+  /// Safe, user-facing message. On failure this is the server's `detail`
+  /// when it sent one, otherwise the same generic fallback the screens
+  /// already show.
+  final String message;
+
+  const FileOpResult({
+    required this.success,
+    required this.statusCode,
+    required this.message,
+  });
+}
+
+/// Result of an upload.
+///
+/// Same shape as FileOpResult; kept as its own type so upload call sites
+/// can evolve independently (e.g. if the server later returns the stored
+/// file's metadata) without affecting the other file operations.
+class UploadResult {
+  final bool success;
+  final int? statusCode;
+  final String message;
+
+  /// S6. Set only on success when the laptop sent a note beyond the
+  /// normal success text (e.g. the daily limit is now reached).
+  final String? notice;
+
+  const UploadResult({
+    required this.success,
+    required this.statusCode,
+    required this.message,
+    this.notice,
+  });
+}
+
+class ApiService {
+  static String _baseUrl = 'http://127.0.0.1:8000';
+
+  // Two separate tokens:
+  // Online token = accounts, registration, login, billing, devices
+  // Local token = laptop file server access
+  static String? _onlineToken;
+  static String? _phoneRefreshToken;
+  static String? _localToken;
+
+  // ------------------------------------------------------------
+  // SECURE TOKEN STORAGE
+  // ------------------------------------------------------------
+  //
+  // The three tokens (online access, phone refresh, laptop local)
+  // are credentials and live in the platform keystore via
+  // flutter_secure_storage - not in SharedPreferences, which is
+  // plain text on disk. Non-secret settings (plan, status,
+  // addresses) stay in SharedPreferences.
+  //
+  // Values are read from secure storage first; if absent, the old
+  // SharedPreferences value is migrated across so an already
+  // logged-in user is not signed out by this change.
+
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
+
+  static const String _secureOnlineToken = 'online_auth_token';
+  static const String _secureRefreshToken = 'phone_refresh_token';
+  static const String _secureLocalToken = 'local_auth_token';
+
+  static Future<void> _writeSecure(String key, String value) async {
+    try {
+      await _secureStorage.write(key: key, value: value);
+    } catch (e) {
+      if (kDebugMode) {
+        print('ApiService: secure write failed for $key -> $e');
+      }
+    }
+  }
+
+  static Future<String?> _readSecure(String key) async {
+    try {
+      return await _secureStorage.read(key: key);
+    } catch (e) {
+      if (kDebugMode) {
+        print('ApiService: secure read failed for $key -> $e');
+      }
+      return null;
+    }
+  }
+
+  static Future<void> _deleteSecure(String key) async {
+    try {
+      await _secureStorage.delete(key: key);
+    } catch (e) {
+      if (kDebugMode) {
+        print('ApiService: secure delete failed for $key -> $e');
+      }
+    }
+  }
+
+  /// Read a token: secure storage first, else migrate from prefs.
+  static Future<String?> _loadToken(
+    String secureKey,
+    SharedPreferences prefs,
+  ) async {
+    final secureValue = await _readSecure(secureKey);
+
+    if (secureValue != null && secureValue.isNotEmpty) {
+      return secureValue;
+    }
+
+    final legacyValue = prefs.getString(secureKey);
+
+    if (legacyValue != null && legacyValue.isNotEmpty) {
+      await _writeSecure(secureKey, legacyValue);
+      await prefs.remove(secureKey);
+      return legacyValue;
+    }
+
+    return null;
+  }
+
+  // ------------------------------------------------------------
+  // PENDING PAYMENT REFERENCE (P5 #18)
+  // ------------------------------------------------------------
+  //
+  // Persists an UNVERIFIED Paystack reference so a payment survives
+  // an app restart. If the user pays and the app is killed before
+  // verification completes, the reference is restored on next launch
+  // and can still be verified. Cleared once the backend confirms.
+  //
+  // Stored in secure storage: a reference proves a payment, so it is
+  // credential-adjacent and must not sit in plain-text prefs.
+
+  static const String _securePendingReference = 'pending_payment_reference';
+
+  static Future<void> savePendingPaymentReference(String reference) async {
+    if (reference.isEmpty) return;
+    await _writeSecure(_securePendingReference, reference);
+  }
+
+  static Future<String?> getPendingPaymentReference() async {
+    final value = await _readSecure(_securePendingReference);
+
+    if (value == null || value.isEmpty) return null;
+
+    return value;
+  }
+
+  static Future<void> clearPendingPaymentReference() async {
+    await _deleteSecure(_securePendingReference);
+  }
+
+  static String _subscriptionPlan = 'Locked';
+  static String _subscriptionStatus = 'inactive';
+
+  static String get subscriptionPlan => _subscriptionPlan;
+  static String get subscriptionStatus => _subscriptionStatus;
+
+  static VoidCallback? onUnauthorized;
+
+  /// D07b: called after the online service revoked this phone's
+  /// sign-in (refresh-token reuse, or an invalid/expired refresh
+  /// token). Every saved sign-in, including the laptop session, has
+  /// already been cleared. main.dart sends the user to login.
+  static VoidCallback? onSignedOut;
+
+  /// D07a: result of the most recent online account check -
+  /// 'ok', 'signed_out' or 'unreachable'. fetchSubscriptionStatus()
+  /// keeps returning null for both failures; this tells them apart.
+  static String lastOnlineCheck = 'ok';
+
+  /// True while the online service cannot be reached. RootShell
+  /// shows the "service unreachable" banner while this is true.
+  static final ValueNotifier<bool> onlineUnreachable =
+      ValueNotifier<bool>(false);
+
+  /// Set when the last refresh failed because the online service
+  /// could not be reached, rather than because it refused.
+  static bool _lastRefreshUnreachable = false;
+
+  /// D54: readable reason for the last failed pairLaptop() call.
+  static String? lastPairError;
+
+  /// D60: true after a pairing attempt the laptop refused because it
+  /// was removed from the account (409). The pairing screen then asks
+  /// the user before retrying with reactivate: true.
+  static bool lastPairNeedsReactivation = false;
+
+  static bool _signingOut = false;
+
+  static bool get hasOnlineToken =>
+      _onlineToken != null && _onlineToken!.isNotEmpty;
+
+  static void _setOnlineCheck(String state) {
+    lastOnlineCheck = state;
+    onlineUnreachable.value = state == 'unreachable';
+  }
+
+  static String? _localAddress;
+  static String? _remoteAddress;
+  static String _connectionMode = 'offline';
+
+  static const String _savedLocalAddressKey = 'saved_local_address';
+
+  static String get connectionMode => _connectionMode;
+
+  /// True while a laptop address is usable.
+  static bool get isConnected => _connectionMode != 'offline';
+
+  /// True when the last resolution failed to find the laptop.
+  static bool get isOffline => _connectionMode == 'offline';
+
+  /// The address currently in use, or null when offline.
+  static String? get activeBaseUrl =>
+      _connectionMode == 'offline' ? null : _baseUrl;
+
+  static String _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+  static String get onlineBaseUrl => _onlineBaseUrl;
+
+  static String? get localAddress => _localAddress;
+
+  static String? get remoteAddress => _remoteAddress;
+
+  static String get baseUrl => _baseUrl;
+
+  static String? get token => _onlineToken;
+
+  // ------------------------------------------------------------
+  // SAVED LOCAL ADDRESS
+  // ------------------------------------------------------------
+
+  static Future<void> _saveLocalAddress(
+    String address,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setString(
+      _savedLocalAddressKey,
+      address,
+    );
+  }
+
+  // ------------------------------------------------------------
+  // INITIALIZATION
+  // ------------------------------------------------------------
+
+  static Future<bool> init() async {
+    AppLog.i('ApiService', 'Initializing…');
+
+    // Load saved preferences FIRST.
+    final prefs = await SharedPreferences.getInstance();
+
+    // Online backend address
+    final savedOnlineAddr = prefs.getString('online_backend_address');
+
+    if (savedOnlineAddr != null && savedOnlineAddr.isNotEmpty) {
+      _onlineBaseUrl = savedOnlineAddr;
+    }
+
+    // Load the three tokens from secure storage, migrating any
+    // value still held in SharedPreferences from before this change.
+    _onlineToken = await _loadToken(_secureOnlineToken, prefs);
+
+    _phoneRefreshToken = await _loadToken(_secureRefreshToken, prefs);
+
+    _localToken = await _loadToken(_secureLocalToken, prefs);
+
+    // Load subscription state
+    _subscriptionPlan = prefs.getString('subscription_plan') ?? 'Locked';
+
+    _subscriptionStatus = prefs.getString('subscription_status') ?? 'inactive';
+
+    // Load saved addresses using the same keys
+    // that the app uses when saving them.
+    _localAddress = prefs.getString(_savedLocalAddressKey);
+
+    _remoteAddress = prefs.getString('remote_address');
+
+    AppLog.d(
+      'ApiService',
+      'Online token exists: ${_onlineToken != null}',
+    );
+
+    AppLog.d(
+      'ApiService',
+      'Local token exists: ${_localToken != null}',
+    );
+
+    AppLog.d(
+      'ApiService',
+      'Subscription: $_subscriptionPlan / $_subscriptionStatus',
+    );
+
+    return true;
+  }
+
+  // ------------------------------------------------------------
+  // REMOTE ADDRESS
+  // ------------------------------------------------------------
+
+  static Future<String?> _fetchRemoteAddress() async {
+    try {
+      if (_onlineToken == null || _onlineToken!.isEmpty) {
+        AppLog.w(
+          'ApiService',
+          'No online token. Cannot get remote address.',
+        );
+
+        return null;
+      }
+
+      AppLog.d('ApiService', 'Asking Online Backend for laptop…');
+
+      final response = await _onlineGet(
+        '/api/v1/devices',
+      );
+
+      if (response == null) {
+        AppLog.w('ApiService', 'Could not reach Online Backend.');
+
+        return null;
+      }
+
+      AppLog.d('ApiService', 'Devices response -> ${response.statusCode}');
+
+      // -------------------------------------------------
+      // Request failed
+      // -------------------------------------------------
+
+      if (response.statusCode != 200) {
+        AppLog.body('ApiService', 'Failed to get devices ->', response.body);
+
+        return null;
+      }
+
+      final data = jsonDecode(
+        response.body,
+      );
+
+      final devices = data['devices'];
+
+      if (devices is! List || devices.isEmpty) {
+        AppLog.w('ApiService', 'No registered laptops found.');
+
+        return null;
+      }
+
+      for (final device in devices) {
+        final tunnelUrl = device['tunnel_url'];
+
+        if (tunnelUrl != null && tunnelUrl.toString().isNotEmpty) {
+          final url = _formatUrl(
+            tunnelUrl.toString(),
+          );
+
+          AppLog.i('ApiService', 'Remote laptop found -> $url');
+
+          return url;
+        }
+      }
+
+      AppLog.w('ApiService', 'Laptop has no tunnel URL.');
+    } catch (e) {
+      AppLog.e('ApiService', 'Remote address lookup failed', error: e);
+    }
+
+    return null;
+  }
+
+  static Future<bool> hasValidLocalSession() async {
+    if (_localToken == null || _localToken!.isEmpty) {
+      return false;
+    }
+
+    try {
+      final res = await http.get(
+        Uri.parse('$_baseUrl/api/v1/system/info'),
+        headers: _authHeaders(),
+      );
+
+      if (kDebugMode) {
+        print(
+          'MY CLOUD: Local session check → ${res.statusCode}',
+        );
+      }
+
+      return res.statusCode == 200;
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'MY CLOUD: Local session check failed → $e',
+        );
+      }
+
+      return false;
+    }
+  }
+  // ------------------------------------------------------------
+  // LAN DISCOVERY
+  // ------------------------------------------------------------
+
+  static Future<String?> discoverLaptop() async {
+    AppLog.d('ApiService', 'Scanning local network…');
+
+    try {
+      final localAddress = await _getLocalIpAddress();
+
+      if (localAddress == null) {
+        AppLog.w('ApiService', 'Could not determine phone IP address.');
+
+        return null;
+      }
+
+      final parts = localAddress.split('.');
+
+      if (parts.length != 4) {
+        AppLog.w('ApiService', 'Invalid local IP: $localAddress');
+
+        return null;
+      }
+
+      final subnet = '${parts[0]}.${parts[1]}.${parts[2]}';
+
+      AppLog.d('ApiService', 'Phone IP = $localAddress');
+
+      AppLog.d('ApiService', 'Detected subnet = $subnet');
+
+      // Scan the LAN in small batches.
+      for (int start = 200; start <= 220; start += 20) {
+        final futures = <Future<String?>>[];
+
+        final end = (start + 19).clamp(1, 254);
+
+        for (int host = start; host <= end; host++) {
+          final ip = '$subnet.$host';
+
+          futures.add(
+            _checkLaptop(ip),
+          );
+        }
+
+        final results = await Future.wait(futures);
+
+        for (final result in results) {
+          if (result != null) {
+            AppLog.i('ApiService', 'Laptop found at $result');
+
+            return result;
+          }
+        }
+      }
+
+      AppLog.w('ApiService', 'No laptop found on local network.');
+
+      return null;
+    } catch (e) {
+      AppLog.e('ApiService', 'Discovery failed', error: e);
+
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // GET PHONE IP
+  // ------------------------------------------------------------
+
+  static Future<String?> _getLocalIpAddress() async {
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+
+      for (final interface in interfaces) {
+        for (final address in interface.addresses) {
+          if (!address.isLoopback && address.type == InternetAddressType.IPv4) {
+            return address.address;
+          }
+        }
+      }
+    } catch (e) {
+      AppLog.e('ApiService', 'Could not read phone IP', error: e);
+    }
+
+    return null;
+  }
+
+  // ------------------------------------------------------------
+  // CHECK POSSIBLE LAPTOP
+  // ------------------------------------------------------------
+
+  static Future<String?> _checkLaptop(
+    String ip,
+  ) async {
+    final base = 'http://$ip:8000';
+
+    try {
+      AppLog.d('ApiService', 'Checking $ip');
+
+      // F9: the public health address. Only a J-Cloud laptop
+      // answers 200 with service "j-cloud-laptop".
+      final response = await http
+          .get(
+            Uri.parse('$base/api/v1/health'),
+          )
+          .timeout(
+            const Duration(seconds: 2),
+          );
+
+      AppLog.d('ApiService', '$ip responded with ${response.statusCode}');
+
+      if (response.statusCode == 200 && _isLaptopHealth(response.body)) {
+        AppLog.i('ApiService', 'Found server -> $base');
+
+        return base;
+      }
+
+      // An older server.py has no health address (404). Fall back
+      // to the previous check so discovery keeps working until the
+      // laptop is updated.
+      if (response.statusCode == 404) {
+        final legacy = await http
+            .get(
+              Uri.parse('$base/api/v1/system/info'),
+            )
+            .timeout(
+              const Duration(seconds: 2),
+            );
+
+        if (legacy.statusCode == 200 || legacy.statusCode == 401) {
+          AppLog.i('ApiService', 'Found older server -> $base');
+
+          return base;
+        }
+      }
+    } catch (_) {
+      // Ignore devices that don't respond.
+    }
+
+    return null;
+  }
+
+  // F9: true when a health response came from a J-Cloud laptop.
+  static bool _isLaptopHealth(String body) {
+    try {
+      final data = jsonDecode(body);
+
+      return data is Map && data['service'] == 'j-cloud-laptop';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // SERVER URL RESOLUTION
+  // ------------------------------------------------------------
+
+  static Future<bool> resolveActiveUrl() async {
+    if (kDebugMode) {
+      print('================================');
+      print(
+        'MY CLOUD CONNECTION CHECK',
+      );
+
+      print(
+        'Local address: $_localAddress',
+      );
+
+      print(
+        'Remote address: $_remoteAddress',
+      );
+
+      print(
+        'Local token exists: '
+        '${_localToken != null}',
+      );
+
+      print(
+        'Online token exists: '
+        '${_onlineToken != null}',
+      );
+
+      print(
+        'Subscription: '
+        '$_subscriptionPlan / '
+        '$_subscriptionStatus',
+      );
+    }
+
+    // ----------------------------------------------------------
+    // 1. TRY SAVED LOCAL CONNECTION
+    // ----------------------------------------------------------
+
+    if (_localAddress != null && _localAddress!.isNotEmpty) {
+      AppLog.d('ApiService', 'Checking LOCAL -> $_localAddress');
+
+      final localWorks = await _checkHealth(
+        _localAddress!,
+      );
+
+      if (localWorks) {
+        _baseUrl = _localAddress!;
+
+        // Automatically derive the Online Backend
+        // from the laptop's current local address.
+
+        _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+
+        final prefs = await SharedPreferences.getInstance();
+
+        await prefs.setString(
+          'online_backend_address',
+          _onlineBaseUrl,
+        );
+
+        _connectionMode = 'local';
+
+        AppLog.i('ApiService', 'Local connection succeeded.');
+
+        AppLog.d('ApiService', 'Base URL -> $_baseUrl');
+
+        AppLog.d('ApiService', 'Online Backend -> $_onlineBaseUrl');
+
+        return true;
+      }
+
+      AppLog.w('ApiService', 'Local connection failed.');
+    }
+
+    // ----------------------------------------------------------
+    // 2. TRY LAN DISCOVERY
+    // ----------------------------------------------------------
+
+    AppLog.d('ApiService', 'Trying LAN discovery…');
+
+    final discoveredAddress = await discoverLaptop();
+
+    if (discoveredAddress != null) {
+      _localAddress = discoveredAddress;
+
+      _baseUrl = discoveredAddress;
+
+      // Automatically update Online Backend
+      // using the laptop's discovered IP.
+      _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+
+      final prefs = await SharedPreferences.getInstance();
+
+      await prefs.setString(
+        'online_backend_address',
+        _onlineBaseUrl,
+      );
+
+      _connectionMode = 'local';
+
+      await _saveLocalAddress(
+        discoveredAddress,
+      );
+
+      AppLog.i('ApiService', 'Laptop found on LAN.');
+
+      AppLog.d('ApiService', 'Base URL -> $_baseUrl');
+
+      return true;
+    }
+
+    AppLog.w('ApiService', 'Laptop not found on LAN.');
+
+    // ----------------------------------------------------------
+    // 3. REMOTE ACCESS
+    // ----------------------------------------------------------
+
+    // Refresh subscription BEFORE deciding on remote access.
+    // The remote branch gates on the plan, so a stale cached plan
+    // (e.g. the user upgraded on another device) would make the
+    // wrong decision. The Online Backend is authoritative.
+    await fetchSubscriptionStatus();
+
+    if (_subscriptionPlan.toUpperCase() != 'PREMIUM') {
+      AppLog.i(
+        'ApiService',
+        'Remote access unavailable. Premium subscription required.',
+      );
+
+      _connectionMode = 'offline';
+
+      return false;
+    }
+
+    AppLog.d('ApiService', 'Premium detected.');
+
+    AppLog.d('ApiService', 'Trying remote laptop connection…');
+
+    final remoteUrl = await _fetchRemoteAddress();
+
+    if (remoteUrl != null) {
+      _remoteAddress = remoteUrl;
+
+      // Save current remote URL.
+      final prefs = await SharedPreferences.getInstance();
+
+      await prefs.setString(
+        'remote_address',
+        remoteUrl,
+      );
+
+      final remoteWorks = await _checkHealth(
+        remoteUrl,
+      );
+
+      if (remoteWorks) {
+        _baseUrl = remoteUrl;
+
+        _connectionMode = 'remote';
+
+        AppLog.i('ApiService', 'Remote connection succeeded.');
+
+        AppLog.d('ApiService', 'Base URL -> $_baseUrl');
+
+        return true;
+      }
+
+      AppLog.w('ApiService', 'Remote laptop did not respond.');
+    }
+
+    // ----------------------------------------------------------
+    // 4. NOTHING WORKED
+    // ----------------------------------------------------------
+
+    _connectionMode = 'offline';
+
+    if (kDebugMode) {
+      print(
+        'MY CLOUD: ❌ NO CONNECTION AVAILABLE',
+      );
+
+      print('================================');
+    }
+
+    return false;
+  }
+
+  // ------------------------------------------------------------
+  // HEALTH CHECK
+  // ------------------------------------------------------------
+
+  static Future<bool> _checkHealth(
+    String url,
+  ) async {
+    try {
+      // F9: public health address; no session needed.
+      final healthUrl = '$url/api/v1/health';
+
+      if (kDebugMode) {
+        print('================================');
+        print(
+          'MY CLOUD HEALTH CHECK',
+        );
+
+        print(
+          'URL: $healthUrl',
+        );
+      }
+
+      final stopwatch = Stopwatch()..start();
+
+      final res = await http
+          .get(
+            Uri.parse(healthUrl),
+          )
+          .timeout(
+            const Duration(seconds: 10),
+          );
+
+      stopwatch.stop();
+
+      if (kDebugMode) {
+        print(
+          'Response received in: '
+          '${stopwatch.elapsedMilliseconds} ms',
+        );
+
+        print(
+          'Status: ${res.statusCode}',
+        );
+
+        print(
+          'Body: ${res.body}',
+        );
+
+        print('================================');
+      }
+
+      if (res.statusCode == 200) {
+        return _isLaptopHealth(res.body);
+      }
+
+      // Older server.py without the health address: use the
+      // previous check.
+      // D04: a 401 still means the laptop answered - this phone is
+      // simply not paired (or its session ended). Reachability and
+      // pairing are separate questions; hasValidLocalSession()
+      // answers the second. This matches _checkLaptop().
+      if (res.statusCode == 404) {
+        final legacy = await http
+            .get(
+              Uri.parse('$url/api/v1/system/info'),
+              headers: _authHeaders(),
+            )
+            .timeout(
+              const Duration(seconds: 10),
+            );
+
+        return legacy.statusCode == 200 || legacy.statusCode == 401;
+      }
+
+      return false;
+    } on SocketException catch (e) {
+      if (kDebugMode) {
+        print(
+          '❌ SocketException',
+        );
+
+        print(
+          'Message: $e',
+        );
+      }
+
+      return false;
+    } on TimeoutException catch (e) {
+      if (kDebugMode) {
+        print(
+          '❌ TIMEOUT',
+        );
+
+        print(
+          'Message: $e',
+        );
+      }
+
+      return false;
+    } on HttpException catch (e) {
+      if (kDebugMode) {
+        print(
+          '❌ HttpException',
+        );
+
+        print(
+          'Message: $e',
+        );
+      }
+
+      return false;
+    } on FormatException catch (e) {
+      if (kDebugMode) {
+        print(
+          '❌ Invalid URL',
+        );
+
+        print(
+          'Message: $e',
+        );
+      }
+
+      return false;
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          '❌ Unknown health-check error',
+        );
+
+        print(
+          'Type: ${e.runtimeType}',
+        );
+
+        print(
+          'Message: $e',
+        );
+      }
+
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // ADDRESS SETTINGS
+  // ------------------------------------------------------------
+
+  static Future<void> setLocalAddress(
+    String address,
+  ) async {
+    _localAddress = _formatUrl(address);
+
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setString(
+      _savedLocalAddressKey,
+      _localAddress!,
+    );
+  }
+
+  static Future<void> setRemoteAddress(
+    String address,
+  ) async {
+    _remoteAddress = _formatUrl(address);
+
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setString(
+      'remote_address',
+      _remoteAddress!,
+    );
+  }
+
+  static Future<void> setOnlineBackendAddress(
+    String address,
+  ) async {
+    _onlineBaseUrl = _formatUrl(address);
+
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setString(
+      'online_backend_address',
+      _onlineBaseUrl,
+    );
+  }
+
+  static String _formatUrl(
+    String input,
+  ) {
+    var url = input.trim();
+
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      url = 'http://$url';
+    }
+
+    if (url.endsWith('/')) {
+      url = url.substring(
+        0,
+        url.length - 1,
+      );
+    }
+
+    return url;
+  }
+
+  // ------------------------------------------------------------
+  // LOCAL LAPTOP SERVER HEADERS
+  // ------------------------------------------------------------
+
+  static Map<String, String> _authHeaders() {
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+    };
+
+    if (_localToken != null && _localToken!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $_localToken';
+    }
+
+    return headers;
+  }
+
+  /// Extracts a safe, user-facing message from a JSON error body.
+  ///
+  /// Uses the server's "detail" only when it is a plain sentence;
+  /// anything unexpected falls back to [fallback]. Never surfaces raw
+  /// exception text or internals.
+  /// S6. The laptop's note on a successful upload, or null when the
+  /// reply carries only the normal success text (or is unreadable).
+  static String? _uploadNotice(String body) {
+    try {
+      final decoded = jsonDecode(body);
+
+      if (decoded is Map<String, dynamic> &&
+          decoded['limit_reached'] == true) {
+        final message = decoded['message'];
+        if (message is String && message.trim().isNotEmpty) {
+          return message.trim();
+        }
+        return "You've now reached today's upload limit.";
+      }
+    } catch (_) {
+      // Not JSON, or not the shape we expect: no note.
+    }
+
+    return null;
+  }
+
+  static String _safeDetail(
+    String body, {
+    String fallback = 'Something went wrong. Please try again.',
+  }) {
+    try {
+      final decoded = jsonDecode(body);
+
+      if (decoded is Map<String, dynamic>) {
+        final detail = decoded['detail'];
+
+        if (detail is String && detail.trim().isNotEmpty) {
+          return detail.trim();
+        }
+      }
+    } catch (_) {
+      // Body was not JSON, or not the shape we expect.
+    }
+
+    return fallback;
+  }
+
+  // ------------------------------------------------------------
+  // FAILURE CLASSIFICATION (D06)
+  // ------------------------------------------------------------
+  //
+  // Every read method routes its failures through these two helpers,
+  // so the same condition always produces the same reason and the same
+  // wording. Nothing here changes what is sent on the wire.
+
+  static ApiFailure _failureFromResponse(
+    http.Response res, {
+    ApiScope scope = ApiScope.laptop,
+  }) {
+    final kind = failureKindForStatus(res.statusCode);
+
+    return ApiFailure(
+      kind: kind,
+      message: _safeDetail(
+        res.body,
+        fallback: defaultMessageFor(kind, scope: scope),
+      ),
+      scope: scope,
+      statusCode: res.statusCode,
+      code: _errorCode(res),
+    );
+  }
+
+  // D05: the laptop's stable error code, from the reply body or,
+  // for HEAD replies with no body, the X-JCloud-Error header.
+  // Null when the server sent none.
+  static String? _errorCode(http.BaseResponse res) {
+    final header = res.headers['x-jcloud-error'];
+
+    if (header != null && header.isNotEmpty) {
+      return header;
+    }
+
+    if (res is http.Response && res.body.isNotEmpty) {
+      try {
+        final data = jsonDecode(res.body);
+
+        if (data is Map && data['code'] is String) {
+          return data['code'] as String;
+        }
+      } catch (_) {
+        // Not JSON: no code.
+      }
+    }
+
+    return null;
+  }
+
+  static ApiFailure _failureFromException(
+    Object e, {
+    ApiScope scope = ApiScope.laptop,
+  }) {
+    final FailureKind kind;
+
+    if (e is SocketException || e is TimeoutException || e is HttpException) {
+      kind = FailureKind.unreachable;
+    } else if (e is FormatException) {
+      kind = FailureKind.malformedResponse;
+    } else {
+      kind = FailureKind.unknown;
+    }
+
+    return ApiFailure(
+      kind: kind,
+      message: defaultMessageFor(kind, scope: scope),
+      scope: scope,
+      cause: e,
+    );
+  }
+
+  // ------------------------------------------------------------
+  // UNAUTHORIZED
+  // ------------------------------------------------------------
+
+  static Future<void> _handleUnauthorized() async {
+    _localToken = null;
+
+    await _deleteSecure(_secureLocalToken);
+
+    if (onUnauthorized != null) {
+      onUnauthorized!();
+    }
+  }
+
+  // ------------------------------------------------------------
+  // FORCED SIGN-OUT (D07b)
+  // ------------------------------------------------------------
+  //
+  // The online service refused the refresh token (reuse detected,
+  // revoked, invalid or expired). Treat it as a possible account
+  // compromise: clear every saved sign-in, including the laptop
+  // session, then let main.dart open login.
+
+  static Future<void> _forceSignOut() async {
+    if (_signingOut) return;
+
+    _signingOut = true;
+
+    try {
+      await clearSession();
+
+      _localToken = null;
+
+      await _deleteSecure(_secureLocalToken);
+
+      _setOnlineCheck('signed_out');
+
+      AppLog.w('ApiService', 'Signed out: online sign-in was revoked.');
+
+      if (onSignedOut != null) {
+        onSignedOut!();
+      }
+    } finally {
+      _signingOut = false;
+    }
+  }
+  // ------------------------------------------------------------
+  // CLEAR PHONE ACCOUNT SESSION
+  // ------------------------------------------------------------
+  //
+  // Ends the phone ACCOUNT session only.
+  //
+  // The laptop local session (_localToken) is a separate
+  // security boundary and is deliberately left intact, so
+  // logging out of the account does not unpair the laptop.
+  //
+  // Runtime fields and SharedPreferences are cleared together
+  // so the two can never diverge.
+
+  static Future<void> clearSession() async {
+    _onlineToken = null;
+    _phoneRefreshToken = null;
+
+    _subscriptionPlan = 'Locked';
+    _subscriptionStatus = 'inactive';
+
+    _remoteAddress = null;
+    _connectionMode = 'offline';
+
+    final prefs = await SharedPreferences.getInstance();
+
+    await _deleteSecure(_secureOnlineToken);
+    await _deleteSecure(_secureRefreshToken);
+    await prefs.remove('subscription_plan');
+    await prefs.remove('subscription_status');
+    await prefs.remove('remote_address');
+
+    AppLog.i('ApiService', 'Phone account session cleared.');
+  }
+
+  // ------------------------------------------------------------
+  // ONLINE LOGIN
+  // ------------------------------------------------------------
+
+  static Future<Map<String, dynamic>?> login(
+    String email,
+    String password,
+  ) async {
+    try {
+      final res = await http.post(
+        Uri.parse(
+          '$_onlineBaseUrl/api/v1/auth/login',
+        ),
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'email': email,
+          'password': password,
+        }),
+      );
+
+      if (kDebugMode) {
+        print(
+          'LOGIN STATUS: ${res.statusCode}',
+        );
+
+        print(
+          'LOGIN RESPONSE: ${res.body}',
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+
+        _onlineToken = data['access_token'] ?? data['token'];
+        _phoneRefreshToken =
+            data['phone_refresh_token'] ?? data['refresh_token'];
+
+        if (_onlineToken != null) {
+          await _writeSecure(_secureOnlineToken, _onlineToken!);
+
+          if (_phoneRefreshToken != null && _phoneRefreshToken!.isNotEmpty) {
+            await _writeSecure(_secureRefreshToken, _phoneRefreshToken!);
+          }
+        }
+        return {
+          'token': _onlineToken,
+        };
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Login error -> $e',
+        );
+      }
+    }
+
+    return null;
+  }
+
+  // ------------------------------------------------------------
+  // TYPED SIGN-IN (D06, Batch 4b)
+  // ------------------------------------------------------------
+  //
+  // Same requests and the same token storage as login() and
+  // register() above, which stay unchanged for any older caller.
+  // These add the reason a sign-in failed, so a screen can say
+  // "wrong password" or "no internet" instead of guessing.
+  // Response bodies are never logged: they carry tokens.
+
+  static Future<ApiResult<Map<String, dynamic>>> loginResult(
+    String email,
+    String password,
+  ) {
+    return _authRequest(
+      path: '/api/v1/auth/login',
+      body: {
+        'email': email,
+        'password': password,
+      },
+      registering: false,
+    );
+  }
+
+  static Future<ApiResult<Map<String, dynamic>>> registerResult(
+    String email,
+    String username,
+    String password,
+  ) {
+    return _authRequest(
+      path: '/api/v1/auth/register',
+      body: {
+        'email': email,
+        'username': username,
+        'password': password,
+      },
+      registering: true,
+    );
+  }
+
+  static Future<ApiResult<Map<String, dynamic>>> _authRequest({
+    required String path,
+    required Map<String, String> body,
+    required bool registering,
+  }) async {
+    try {
+      final res = await http
+          .post(
+            Uri.parse('$_onlineBaseUrl$path'),
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        final data = jsonDecode(res.body);
+        final token =
+            data is Map ? (data['access_token'] ?? data['token']) : null;
+
+        if (token == null || token.toString().isEmpty) {
+          AppLog.w('ApiService', 'Sign-in response had no token ($path)');
+          return ApiResult<Map<String, dynamic>>.error(
+            FailureKind.malformedResponse,
+            defaultMessageFor(
+              FailureKind.malformedResponse,
+              scope: ApiScope.online,
+            ),
+            scope: ApiScope.online,
+            statusCode: res.statusCode,
+          );
+        }
+
+        final refresh = data['phone_refresh_token'] ?? data['refresh_token'];
+
+        _onlineToken = token.toString();
+        _phoneRefreshToken = refresh?.toString();
+
+        await _writeSecure(_secureOnlineToken, _onlineToken!);
+
+        if (_phoneRefreshToken != null && _phoneRefreshToken!.isNotEmpty) {
+          await _writeSecure(_secureRefreshToken, _phoneRefreshToken!);
+        }
+
+        return ApiResult<Map<String, dynamic>>.success({
+          'token': _onlineToken,
+        });
+      }
+
+      AppLog.w('ApiService', 'Sign-in refused ($path): ${res.statusCode}');
+      return ApiResult<Map<String, dynamic>>.failure(
+        _authFailure(res, registering: registering),
+      );
+    } catch (e) {
+      AppLog.w('ApiService', 'Sign-in error ($path): $e');
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromException(e, scope: ApiScope.online),
+      );
+    }
+  }
+
+  // ------------------------------------------------------------
+  // F7. SIGN IN WITH GOOGLE
+  // ------------------------------------------------------------
+  //
+  // The phone sends Google's ID token. The online server checks it with
+  // Google and answers with the same two J-Cloud tokens as email login,
+  // stored exactly the same way. ID tokens and response bodies are never
+  // logged.
+
+  /// Sign in, or create an account, with Google. Fails with code
+  /// 'google_link_required' when the email already has a J-Cloud
+  /// account: that account's password is then needed once
+  /// (linkGoogleResult).
+  static Future<ApiResult<Map<String, dynamic>>> googleSignInResult(
+    String idToken,
+  ) {
+    return _googleAuthRequest(
+      '/api/v1/auth/google',
+      {'id_token': idToken},
+    );
+  }
+
+  /// Links Google to an existing J-Cloud account, proven by its password.
+  static Future<ApiResult<Map<String, dynamic>>> linkGoogleResult(
+    String idToken,
+    String password,
+  ) {
+    return _googleAuthRequest(
+      '/api/v1/auth/google/link',
+      {'id_token': idToken, 'password': password},
+    );
+  }
+
+  static Future<ApiResult<Map<String, dynamic>>> _googleAuthRequest(
+    String path,
+    Map<String, String> body,
+  ) async {
+    try {
+      final res = await http
+          .post(
+            Uri.parse('$_onlineBaseUrl$path'),
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        final data = jsonDecode(res.body);
+        final token =
+            data is Map ? (data['access_token'] ?? data['token']) : null;
+
+        if (token == null || token.toString().isEmpty) {
+          AppLog.w('ApiService', 'Google sign-in response had no token ($path)');
+          return ApiResult<Map<String, dynamic>>.error(
+            FailureKind.malformedResponse,
+            defaultMessageFor(
+              FailureKind.malformedResponse,
+              scope: ApiScope.online,
+            ),
+            scope: ApiScope.online,
+            statusCode: res.statusCode,
+          );
+        }
+
+        final refresh = data['phone_refresh_token'] ?? data['refresh_token'];
+
+        _onlineToken = token.toString();
+        _phoneRefreshToken = refresh?.toString();
+
+        await _writeSecure(_secureOnlineToken, _onlineToken!);
+
+        if (_phoneRefreshToken != null && _phoneRefreshToken!.isNotEmpty) {
+          await _writeSecure(_secureRefreshToken, _phoneRefreshToken!);
+        }
+
+        return ApiResult<Map<String, dynamic>>.success({
+          'token': _onlineToken,
+          'created': data['created'] == true,
+          'linked': data['linked'] == true,
+        });
+      }
+
+      AppLog.w('ApiService', 'Google sign-in refused ($path): ${res.statusCode}');
+      return ApiResult<Map<String, dynamic>>.failure(_googleFailure(res));
+    } catch (e) {
+      AppLog.w('ApiService', 'Google sign-in error ($path): $e');
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromException(e, scope: ApiScope.online),
+      );
+    }
+  }
+
+  /// F7. Whether the signed-in account has a password and a linked
+  /// Google account. Null when it could not be read.
+  static Future<Map<String, bool>?> fetchAuthMethods() async {
+    final res = await _onlineGet('/api/v1/auth/methods');
+
+    if (res == null || res.statusCode != 200) return null;
+
+    try {
+      final data = jsonDecode(res.body);
+      if (data is Map) {
+        return {
+          'has_password': data['has_password'] == true,
+          'google_linked': data['google_linked'] == true,
+        };
+      }
+    } catch (_) {
+      // Unreadable answer: treated as unknown.
+    }
+    return null;
+  }
+
+  /// F7. Adds a password to a Google-only account. [idToken] must come
+  /// from a Google sign-in made just now: the server refuses one older
+  /// than five minutes, judged by Google's own signed issue time.
+  static Future<ApiResult<bool>> setPasswordResult(
+    String idToken,
+    String newPassword,
+  ) async {
+    if (_onlineToken == null || _onlineToken!.isEmpty) {
+      return ApiResult<bool>.failure(
+        ApiFailure(
+          kind: FailureKind.unavailable,
+          message: 'Sign in to My Cloud first.',
+          scope: ApiScope.online,
+          code: 'not_signed_in',
+        ),
+      );
+    }
+
+    Future<http.Response> send() => http
+        .post(
+          Uri.parse('$_onlineBaseUrl/api/v1/auth/set-password'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $_onlineToken',
+          },
+          body: jsonEncode({
+            'id_token': idToken,
+            'new_password': newPassword,
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
+
+    try {
+      var res = await send();
+
+      // A plain 401 (no F7 code) means the J-Cloud access token expired:
+      // refresh once and retry. A coded 401 (e.g. google_reauth_required)
+      // is not something a token refresh can fix.
+      if (res.statusCode == 401 && _googleDetail(res.body)['code'] == null) {
+        if (await refreshPhoneAccessToken()) {
+          res = await send();
+        }
+      }
+
+      if (res.statusCode == 200) {
+        return ApiResult<bool>.success(true);
+      }
+
+      AppLog.w('ApiService', 'Set password refused: ${res.statusCode}');
+      return ApiResult<bool>.failure(_googleFailure(res));
+    } catch (e) {
+      AppLog.w('ApiService', 'Set password error: $e');
+      return ApiResult<bool>.failure(
+        _failureFromException(e, scope: ApiScope.online),
+      );
+    }
+  }
+
+  /// The F7 endpoints answer errors as {"detail": {"code", "message"}}.
+  /// Returns 'code' and 'message' (each null when absent).
+  static Map<String, String?> _googleDetail(String body) {
+    String? code;
+    String? message;
+    try {
+      final decoded = jsonDecode(body);
+      final detail = decoded is Map ? decoded['detail'] : null;
+      if (detail is Map) {
+        final c = detail['code'];
+        final m = detail['message'];
+        if (c is String) code = c;
+        if (m is String) message = m;
+      }
+    } catch (_) {
+      // Not JSON.
+    }
+    return {'code': code, 'message': message};
+  }
+
+  /// User-facing wording for an F7 error code.
+  static String _googleMessage(String? code, int status, String? serverMessage) {
+    switch (code) {
+      case 'google_link_required':
+        return 'This email already has a My Cloud account. Enter its password '
+            'once to link your Google account to it.';
+      case 'google_account_mismatch':
+        return 'That is a different Google account from the one linked to this '
+            'My Cloud account. Choose the linked Google account.';
+      case 'google_already_linked':
+        return 'That Google account is already linked to another My Cloud account.';
+      case 'google_reauth_required':
+        return 'Google sign-in took too long. Try again and finish within '
+            'five minutes.';
+      case 'google_email_unverified':
+        return 'Your Google email address is not verified. Verify it with Google, '
+            'then try again.';
+      case 'google_token_invalid':
+        return 'Google sign-in could not be confirmed. Try again.';
+      case 'google_not_configured':
+      case 'google_unavailable':
+        return 'Google sign-in is not available right now. Use email and password, '
+            'or try again later.';
+      case 'password_already_set':
+        return 'This account already has a password.';
+      case 'password_too_short':
+        return 'Use at least 8 characters.';
+      case 'password_too_long':
+        return 'Use at most 128 characters.';
+    }
+
+    if (status == 401) return 'Wrong email or password. Please try again.';
+    if (status >= 500) {
+      return 'My Cloud online is having trouble. Try again shortly.';
+    }
+    return serverMessage ?? 'Google sign-in did not complete. Try again.';
+  }
+
+  static ApiFailure _googleFailure(http.Response res) {
+    final status = res.statusCode;
+
+    if (status == 429) {
+      return ApiFailure(
+        kind: FailureKind.unavailable,
+        message: onlineRateLimitMessage(res.body),
+        scope: ApiScope.online,
+        statusCode: status,
+        code: 'rate_limited',
+      );
+    }
+
+    final detail = _googleDetail(res.body);
+    final code = detail['code'];
+    final message = _googleMessage(code, status, detail['message']);
+
+    final kind = (status == 409 || code == 'google_link_required')
+        ? FailureKind.conflict
+        : failureKindForStatus(status);
+
+    return ApiFailure(
+      kind: kind,
+      message: message,
+      scope: ApiScope.online,
+      statusCode: status,
+      code: code ?? 'http_$status',
+    );
+  }
+
+  // The online backend answers: login 401 "Invalid email or password";
+  // register 400 "Email already registered"; 422 for bad input; 429
+  // with {"detail": {"message": ..., "retry_after": N}}.
+  static ApiFailure _authFailure(
+    http.Response res, {
+    required bool registering,
+  }) {
+    final status = res.statusCode;
+
+    if (status == 429) {
+      return ApiFailure(
+        kind: FailureKind.unavailable,
+        message: onlineRateLimitMessage(res.body),
+        scope: ApiScope.online,
+        statusCode: status,
+        code: 'rate_limited',
+      );
+    }
+
+    final detail = _safeDetail(res.body, fallback: '');
+    FailureKind kind = failureKindForStatus(status);
+    String message;
+
+    if (status == 401 && !registering) {
+      message = 'Wrong email or password. Please try again.';
+    } else if (registering &&
+        (status == 409 ||
+            (status == 400 &&
+                detail.toLowerCase().contains('already registered')))) {
+      kind = FailureKind.conflict;
+      message = 'That email is already registered. Sign in instead.';
+    } else if (status >= 500) {
+      message = 'My Cloud online is having trouble. Try again shortly.';
+    } else if (detail.isNotEmpty) {
+      message = detail;
+    } else {
+      message = 'Check your details, then try again.';
+    }
+
+    return ApiFailure(
+      kind: kind,
+      message: message,
+      scope: ApiScope.online,
+      statusCode: status,
+    );
+  }
+
+  /// The wait message from an online-backend 429, which puts a map
+  /// (message + retry_after) in `detail` rather than a string.
+  static String onlineRateLimitMessage(String body) {
+    try {
+      final decoded = jsonDecode(body);
+
+      if (decoded is Map) {
+        final detail = decoded['detail'];
+
+        if (detail is Map && detail['message'] is String) {
+          return detail['message'] as String;
+        }
+
+        if (detail is String && detail.trim().isNotEmpty) {
+          return detail.trim();
+        }
+      }
+    } catch (_) {
+      // Not JSON; use the generic wording below.
+    }
+
+    return 'Too many attempts. Wait a moment, then try again.';
+  }
+
+  // ------------------------------------------------------------
+  // REFRESH PHONE ACCESS TOKEN
+  // ------------------------------------------------------------
+
+  static Future<bool> refreshPhoneAccessToken() async {
+    _lastRefreshUnreachable = false;
+
+    if (_phoneRefreshToken == null || _phoneRefreshToken!.isEmpty) {
+      AppLog.w('ApiService', 'No phone refresh token available.');
+
+      return false;
+    }
+
+    try {
+      final res = await http.post(
+        Uri.parse(
+          '$_onlineBaseUrl/api/v1/auth/phone-refresh',
+        ),
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'refresh_token': _phoneRefreshToken,
+        }),
+      );
+
+      if (kDebugMode) {
+        print(
+          'PHONE REFRESH STATUS: ${res.statusCode}',
+        );
+
+        print(
+          'PHONE REFRESH RESPONSE: ${res.body}',
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+
+        final newToken = data['access_token'] ?? data['token'];
+
+        if (newToken == null || newToken.toString().isEmpty) {
+          return false;
+        }
+
+        _onlineToken = newToken.toString();
+
+        // --------------------------------------------------------
+        // ROTATION (Stage 3)
+        //
+        // The backend issues a NEW refresh token on every successful
+        // refresh and spends the presented one. The replacement must
+        // be stored, or the next refresh would present a spent token.
+        // --------------------------------------------------------
+
+        final rotatedRefresh =
+            data['refresh_token'] ?? data['phone_refresh_token'];
+
+        if (rotatedRefresh != null && rotatedRefresh.toString().isNotEmpty) {
+          _phoneRefreshToken = rotatedRefresh.toString();
+        }
+
+        await _writeSecure(_secureOnlineToken, _onlineToken!);
+
+        if (_phoneRefreshToken != null && _phoneRefreshToken!.isNotEmpty) {
+          await _writeSecure(_secureRefreshToken, _phoneRefreshToken!);
+        }
+
+        AppLog.i('ApiService', 'Phone access token refreshed.');
+
+        return true;
+      }
+
+      // D07b: 401 here means the refresh token itself was refused -
+      // reused, revoked, invalid or expired. Sign out completely.
+      if (res.statusCode == 401) {
+        await _forceSignOut();
+
+        return false;
+      }
+
+      if (res.statusCode >= 500) {
+        _lastRefreshUnreachable = true;
+      }
+
+      AppLog.w('ApiService', 'Phone token refresh failed.');
+
+      return false;
+    } catch (e) {
+      _lastRefreshUnreachable = true;
+
+      if (kDebugMode) {
+        print(
+          'MY CLOUD: Phone token refresh error → $e',
+        );
+      }
+
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------
+// ONLINE AUTHENTICATED GET
+// ------------------------------------------------------------
+
+  static Future<http.Response?> _onlineGet(
+    String endpoint,
+  ) async {
+    if (_onlineToken == null || _onlineToken!.isEmpty) {
+      AppLog.w('ApiService', 'No online access token available.');
+
+      return null;
+    }
+
+    final url = '$_onlineBaseUrl$endpoint';
+
+    try {
+      // ----------------------------------------------------------
+      // FIRST REQUEST
+      // ----------------------------------------------------------
+
+      var response = await http.get(
+        Uri.parse(url),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $_onlineToken',
+        },
+      ).timeout(
+        const Duration(seconds: 10),
+      );
+
+      // ----------------------------------------------------------
+      // ACCESS TOKEN EXPIRED
+      // ----------------------------------------------------------
+
+      if (response.statusCode == 401) {
+        AppLog.d(
+          'ApiService',
+          'Online token expired. Trying phone token refresh…',
+        );
+
+        final refreshed = await refreshPhoneAccessToken();
+
+        if (!refreshed) {
+          AppLog.w('ApiService', 'Could not refresh online token.');
+
+          return response;
+        }
+
+        AppLog.d('ApiService', 'Online token refreshed. Retrying request…');
+
+        // --------------------------------------------------------
+        // RETRY WITH NEW TOKEN
+        // --------------------------------------------------------
+
+        response = await http.get(
+          Uri.parse(url),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $_onlineToken',
+          },
+        ).timeout(
+          const Duration(seconds: 10),
+        );
+      }
+
+      return response;
+    } catch (e) {
+      AppLog.e('ApiService', 'Online GET failed', error: e);
+
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // ONLINE REGISTRATION
+  // ------------------------------------------------------------
+
+  static Future<Map<String, dynamic>?> register(
+    String email,
+    String username,
+    String password,
+  ) async {
+    try {
+      final res = await http.post(
+        Uri.parse(
+          '$_onlineBaseUrl/api/v1/auth/register',
+        ),
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'email': email,
+          'username': username,
+          'password': password,
+        }),
+      );
+
+      if (kDebugMode) {
+        print(
+          'REGISTER STATUS: ${res.statusCode}',
+        );
+
+        print(
+          'REGISTER RESPONSE: ${res.body}',
+        );
+      }
+
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        final data = jsonDecode(res.body);
+
+        _onlineToken = data['access_token'] ?? data['token'];
+
+        _phoneRefreshToken =
+            data['phone_refresh_token'] ?? data['refresh_token'];
+
+        if (_onlineToken != null) {
+          await _writeSecure(_secureOnlineToken, _onlineToken!);
+
+          if (_phoneRefreshToken != null && _phoneRefreshToken!.isNotEmpty) {
+            await _writeSecure(_secureRefreshToken, _phoneRefreshToken!);
+          }
+        }
+
+        return data;
+      }
+
+      return null;
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Register error -> $e',
+        );
+      }
+
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // SUBSCRIPTION STATUS
+  // ------------------------------------------------------------
+
+  static Future<Map<String, dynamic>?> fetchSubscriptionStatus() async {
+    try {
+      if (_onlineToken == null || _onlineToken!.isEmpty) {
+        _setOnlineCheck('signed_out');
+
+        return null;
+      }
+
+      final res = await _onlineGet(
+        '/api/v1/subscriptions/status',
+      );
+
+      if (res == null) {
+        AppLog.w('ApiService', 'Could not reach Online Backend.');
+
+        _setOnlineCheck('unreachable');
+
+        return null;
+      }
+
+      if (kDebugMode) {
+        print(
+          'SUBSCRIPTION STATUS: '
+          '${res.statusCode}',
+        );
+
+        print(
+          'SUBSCRIPTION RESPONSE: '
+          '${res.body}',
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final data = Map<String, dynamic>.from(
+          jsonDecode(res.body),
+        );
+
+        _subscriptionPlan = data['plan']?.toString() ?? 'Locked';
+
+        _subscriptionStatus = data['status']?.toString() ?? 'inactive';
+
+        final prefs = await SharedPreferences.getInstance();
+
+        await prefs.setString(
+          'subscription_plan',
+          _subscriptionPlan,
+        );
+
+        await prefs.setString(
+          'subscription_status',
+          _subscriptionStatus,
+        );
+
+        _setOnlineCheck('ok');
+
+        return data;
+      }
+
+      AppLog.body(
+        'ApiService',
+        'Failed to get subscription status ->',
+        res.body,
+      );
+
+      // D07a: a server error, or a 401 whose refresh could not reach
+      // the service, is an outage - not a sign-out.
+      if (res.statusCode >= 500 ||
+          (res.statusCode == 401 && _lastRefreshUnreachable)) {
+        _setOnlineCheck('unreachable');
+      } else if (!_signingOut && lastOnlineCheck != 'signed_out') {
+        _setOnlineCheck('signed_out');
+      }
+    } catch (e) {
+      _setOnlineCheck('unreachable');
+
+      if (kDebugMode) {
+        print(
+          'ApiService: Subscription status error -> $e',
+        );
+      }
+    }
+
+    return null;
+  }
+
+  /// Typed plan status (D06 remainder). Runs fetchSubscriptionStatus()
+  /// unchanged, so the saved plan and the online-check state update
+  /// exactly as before, and adds why it failed.
+  static Future<ApiResult<Map<String, dynamic>>>
+      fetchSubscriptionStatusResult() async {
+    final data = await fetchSubscriptionStatus();
+
+    if (data != null) {
+      return ApiResult<Map<String, dynamic>>.success(data);
+    }
+
+    if (lastOnlineCheck == 'unreachable') {
+      return ApiResult<Map<String, dynamic>>.error(
+        FailureKind.unreachable,
+        'Could not reach My Cloud online. Showing your saved plan.',
+        scope: ApiScope.online,
+      );
+    }
+
+    return ApiResult<Map<String, dynamic>>.error(
+      FailureKind.unauthorized,
+      'You are not signed in. Please sign in again.',
+      scope: ApiScope.online,
+    );
+  }
+  // ------------------------------------------------------------
+  // FILES
+  // ------------------------------------------------------------
+
+  /// Directory listing, with the reason attached on failure (D06).
+  ///
+  /// The old bool/empty-list shape could not tell the UI whether a
+  /// directory was empty, outside the allowed folders, gated behind a
+  /// plan, or simply unreachable. All four produced `[]`, which is why
+  /// the browser said "This folder is empty" for every one of them.
+  static Future<ApiResult<List<AppFile>>> fetchFilesResult({
+    String? directoryPath,
+  }) async {
+    try {
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/files/browse',
+      ).replace(
+        queryParameters: (directoryPath != null && directoryPath.isNotEmpty)
+            ? {
+                'directory_path': directoryPath,
+              }
+            : null,
+      );
+
+      final res = await http.get(
+        uri,
+        headers: _authHeaders(),
+      );
+
+      if (kDebugMode) {
+        print('FILES: $uri -> ${res.statusCode}');
+      }
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<List<AppFile>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+
+        final List list = decoded is Map ? (decoded['items'] ?? []) : decoded;
+
+        return ApiResult<List<AppFile>>.success(
+          list.map((item) => AppFile.fromJson(item)).toList(),
+        );
+      }
+
+      return ApiResult<List<AppFile>>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print('FETCH FILES ERROR: $e');
+      }
+
+      return ApiResult<List<AppFile>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Legacy shape. Kept so existing call sites compile unchanged.
+  /// Prefer [fetchFilesResult] in anything new or anything being edited.
+  static Future<List<AppFile>> fetchFiles({
+    String? directoryPath,
+  }) async {
+    final result = await fetchFilesResult(
+      directoryPath: directoryPath,
+    );
+
+    return result.orElse(<AppFile>[]);
+  }
+
+  // ------------------------------------------------------------
+  // FILES (PAGED)
+  // ------------------------------------------------------------
+  //
+  // Same endpoint as fetchFiles, but asks the laptop for one page
+  // and returns the paging metadata. total is the full directory
+  // count, so the UI can page and stop correctly.
+
+  static Future<ApiResult<PagedFiles>> fetchFilesPagedResult({
+    String? directoryPath,
+    int? limit,
+    int offset = 0,
+  }) async {
+    try {
+      final params = <String, String>{};
+
+      if (directoryPath != null && directoryPath.isNotEmpty) {
+        params['directory_path'] = directoryPath;
+      }
+
+      if (limit != null) {
+        params['limit'] = limit.toString();
+      }
+
+      if (offset > 0) {
+        params['offset'] = offset.toString();
+      }
+
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/files/browse',
+      ).replace(
+        queryParameters: params.isEmpty ? null : params,
+      );
+
+      final res = await http.get(
+        uri,
+        headers: _authHeaders(),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<PagedFiles>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+
+        final Map map = decoded is Map ? decoded : <String, dynamic>{};
+
+        final List list = (map['items'] ?? []);
+
+        final items = list.map((item) => AppFile.fromJson(item)).toList();
+
+        // Only trust a total the server actually sent. Falling back to
+        // items.length used to make every response look like a complete
+        // final page, which is honest by accident today and would be a
+        // silent bug the moment the server starts slicing.
+        final serverTotal = map['total'];
+        final paginated = serverTotal is int;
+
+        return ApiResult<PagedFiles>.success(
+          PagedFiles(
+            items: items,
+            total: paginated ? serverTotal : items.length,
+            offset: offset,
+            limit: limit,
+            serverPaginated: paginated,
+          ),
+        );
+      }
+
+      return ApiResult<PagedFiles>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print('FETCH FILES PAGED ERROR: $e');
+      }
+
+      return ApiResult<PagedFiles>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Legacy shape. Prefer [fetchFilesPagedResult].
+  static Future<PagedFiles> fetchFilesPaged({
+    String? directoryPath,
+    int? limit,
+    int offset = 0,
+  }) async {
+    final result = await fetchFilesPagedResult(
+      directoryPath: directoryPath,
+      limit: limit,
+      offset: offset,
+    );
+
+    return result.orElse(PagedFiles.empty);
+  }
+
+  // lib/services/api_service_additions.dart
+//
+// ============================================================
+// ADDITIONS TO lib/services/api_service.dart
+// ============================================================
+//
+// NOT a replacement for api_service.dart. Paste these members
+// INSIDE the existing `class ApiService { ... }` body.
+//
+// Verified against the live source at uploads/2cb53f0b:
+//   _baseUrl            exists (line 13)
+//   _localToken         exists
+//   _authHeaders()      exists (line 802)  ->  NOT TOUCHED
+//   subscriptionPlan    exists (line 25)
+//   subscriptionStatus  exists (line 26)
+//   connectionMode      exists (line 36)
+//   AppFile             imported as '../models/app_file.dart'
+//
+// NOTHING EXISTING IS MODIFIED. Every member below is new.
+//
+// ------------------------------------------------------------
+// WHY THERE IS A SECOND HEADER HELPER
+// ------------------------------------------------------------
+// The existing _authHeaders() always sends
+// 'Content-Type: application/json'. That is correct for the
+// existing JSON calls and must not be changed — ~15 call sites
+// depend on it.
+//
+// But a media request (image/video GET) must NOT advertise a JSON
+// body. So _mediaHeaders() below sends only the bearer token.
+// Two helpers, two purposes, no change to the working one.
+// ------------------------------------------------------------
+
+  // ============================================================
+  // PREVIEW — viewing a file without downloading it
+  // ============================================================
+
+  /// Headers for a MEDIA request (image/video stream).
+  ///
+  /// Deliberately does NOT set Content-Type: the request has no
+  /// body, and advertising application/json on a media GET is
+  /// wrong. Only the bearer token is sent.
+  static Map<String, String> _mediaHeaders() {
+    final headers = <String, String>{};
+
+    if (_localToken != null && _localToken!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $_localToken';
+    }
+
+    return headers;
+  }
+
+  /// The authenticated URL for the preview endpoint.
+  ///
+  /// Used by Image.network and VideoPlayerController, which take a
+  /// URL plus a headers map rather than a Dart-side fetch.
+  static String previewUrl(String filePath) {
+    return Uri.parse('$_baseUrl/api/v1/files/preview')
+        .replace(queryParameters: {'file_path': filePath}).toString();
+  }
+
+  /// Headers to send with [previewUrl].
+  static Map<String, String> get previewHeaders => _mediaHeaders();
+
+  /// Ask the laptop whether a preview is available, WITHOUT
+  /// transferring the file.
+  ///
+  /// Returns an enum rather than a status code so the viewer screen
+  /// never has to parse HTTP itself.
+  ///
+  /// 200 -> allowed
+  /// 402 -> plan limit  (the backend's explicit "your plan does not
+  ///                     cover this" signal; video on Basic)
+  /// anything else -> failed
+  static Future<PreviewAccess> checkPreviewAccess(
+    String filePath,
+  ) async {
+    try {
+      final uri = Uri.parse('$_baseUrl/api/v1/files/preview')
+          .replace(queryParameters: {'file_path': filePath});
+
+      // HEAD: the laptop answers without sending the file, so
+      // checking a large video costs nothing (F1).
+      final res = await http
+          .head(uri, headers: _mediaHeaders())
+          .timeout(const Duration(seconds: 15));
+
+      if (res.statusCode == 200 || res.statusCode == 206) {
+        return PreviewAccess.allowed;
+      }
+      if (res.statusCode == 402) return PreviewAccess.planLimit;
+      if (res.statusCode == 415) return PreviewAccess.unsupported;
+
+      AppLog.w('ApiService', 'Preview check refused: ${res.statusCode}');
+      return PreviewAccess.failed;
+    } catch (e) {
+      AppLog.w('ApiService', 'Preview check error: $e');
+      return PreviewAccess.failed;
+    }
+  }
+
+  /// Largest text preview read from the laptop (512 KB).
+  static const int previewTextLimit = 512 * 1024;
+
+  /// Reads the start of a text file for the viewer, capped at
+  /// [previewTextLimit] with a byte range. Uses the preview
+  /// address, so it does not count as a download.
+  static Future<ApiResult<PreviewText>> fetchPreviewText(
+    String filePath,
+  ) async {
+    try {
+      final headers = _mediaHeaders();
+      headers['Range'] = 'bytes=0-${previewTextLimit - 1}';
+
+      final res = await http
+          .get(Uri.parse(previewUrl(filePath)), headers: headers)
+          .timeout(const Duration(seconds: 20));
+
+      if (res.statusCode == 200 || res.statusCode == 206) {
+        var truncated = false;
+
+        final range = res.headers['content-range'];
+        if (range != null) {
+          final slash = range.lastIndexOf('/');
+          final total =
+              slash == -1 ? null : int.tryParse(range.substring(slash + 1));
+          truncated = total != null && total > res.bodyBytes.length;
+        }
+
+        return ApiResult<PreviewText>.success(
+          PreviewText(
+            text: utf8.decode(res.bodyBytes, allowMalformed: true),
+            truncated: truncated,
+          ),
+        );
+      }
+
+      AppLog.w('ApiService', 'Text preview refused: ${res.statusCode}');
+      return ApiResult<PreviewText>.failure(_failureFromResponse(res));
+    } catch (e) {
+      return ApiResult<PreviewText>.failure(_failureFromException(e));
+    }
+  }
+
+  /// Largest PDF the viewer will fetch for a preview (50 MB).
+  /// Bigger files get "Download instead".
+  static const int previewPdfLimit = 50 * 1024 * 1024;
+
+  /// Fetches a file from the preview address into [savePath] so the
+  /// PDF viewer can open it. Uses the preview address, so it does not
+  /// count as a download. Refuses files over [maxBytes] and never
+  /// leaves a partial file behind.
+  static Future<ApiResult<int>> fetchPreviewFile(
+    String filePath,
+    String savePath, {
+    int maxBytes = previewPdfLimit,
+  }) async {
+    final client = http.Client();
+    final target = File(savePath);
+
+    ApiResult<int> tooLarge() {
+      return ApiResult<int>.failure(
+        ApiFailure(
+          kind: FailureKind.unknown,
+          message: 'This file is too large to preview. '
+              'You can download it instead.',
+          scope: ApiScope.laptop,
+          code: 'preview_too_large',
+        ),
+      );
+    }
+
+    Future<void> removePartial() async {
+      try {
+        if (await target.exists()) await target.delete();
+      } catch (_) {}
+    }
+
+    try {
+      final request = http.Request('GET', Uri.parse(previewUrl(filePath)));
+      request.headers.addAll(_mediaHeaders());
+
+      final streamed =
+          await client.send(request).timeout(const Duration(seconds: 20));
+
+      if (streamed.statusCode != 200) {
+        final res = await http.Response.fromStream(streamed);
+        AppLog.w('ApiService', 'File preview refused: ${res.statusCode}');
+        return ApiResult<int>.failure(_failureFromResponse(res));
+      }
+
+      final declared = streamed.contentLength;
+      if (declared != null && declared > maxBytes) {
+        return tooLarge();
+      }
+
+      final sink = target.openWrite();
+      var received = 0;
+      var overLimit = false;
+
+      try {
+        // A stalled connection fails after 30 s without data rather
+        // than leaving the viewer spinning forever.
+        await for (final chunk
+            in streamed.stream.timeout(const Duration(seconds: 30))) {
+          received += chunk.length;
+          if (received > maxBytes) {
+            overLimit = true;
+            break;
+          }
+          sink.add(chunk);
+        }
+      } finally {
+        await sink.close();
+      }
+
+      if (overLimit) {
+        await removePartial();
+        return tooLarge();
+      }
+
+      return ApiResult<int>.success(received);
+    } catch (e) {
+      await removePartial();
+      AppLog.w('ApiService', 'File preview error: $e');
+      return ApiResult<int>.failure(_failureFromException(e));
+    } finally {
+      client.close();
+    }
+  }
+
+  /// True when a response represents a PLAN limit rather than a
+  /// failure.
+  ///
+  /// 402 is the preview endpoint's explicit signal. 403 with a
+  /// known plan-limit phrase covers the routes that already use
+  /// 403 (folder creation, remote access), so the upgrade dialog
+  /// works today without migrating every route at once.
+  ///
+  /// The string matching is deliberately narrow: it must not
+  /// mistake a sandbox refusal ("outside allowed folders") or an
+  /// auth failure for a paywall, or the user would be offered an
+  /// upgrade for a problem buying Premium cannot fix.
+  static bool isPlanLimitResponse(int status, String body) {
+    if (status == 402) return true;
+
+    if (status != 403) return false;
+
+    final lower = body.toLowerCase();
+
+    return lower.contains('premium subscription is required') ||
+        lower.contains('requires premium') ||
+        lower.contains('an active subscription is required');
+  }
+
+  // ============================================================
+  // RECENTS
+  // ============================================================
+  //
+  // SUSPENDED: the home-tab card is being removed for now, so
+  // nothing calls this yet. It is included because the endpoint
+  // will exist on the laptop and this is the half that reads it.
+  //
+  // Leave it unused if you prefer — an unused static method is
+  // harmless and will not fail analysis.
+
+  /// Most recent file operations for this account.
+  static Future<List<AppFile>> fetchRecentFiles() async {
+    try {
+      final res = await http
+          .get(
+            Uri.parse('$_baseUrl/api/v1/files/recent'),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        final items = data['items'] as List<dynamic>;
+
+        return items
+            .map((e) => AppFile.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        print('MY CLOUD: fetchRecentFiles error → $e');
+      }
+    }
+
+    return [];
+  }
+
+// ============================================================
+// ENUM — file scope placement
+// ============================================================
+//
+// Put this at the BOTTOM of api_service.dart, OUTSIDE the class
+// body (a top-level declaration), next to any other enums.
+
+  /// What the laptop said about a preview request.
+
+  // ------------------------------------------------------------
+  // DOWNLOAD FILE
+  // ------------------------------------------------------------
+
+  static Future<File?> downloadFile({
+    required String filePath,
+    required String savePath,
+  }) async {
+    try {
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/files/download',
+      ).replace(
+        queryParameters: {
+          'file_path': filePath,
+        },
+      );
+
+      final res = await http.get(
+        uri,
+        headers: _authHeaders(),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return null;
+      }
+
+      if (res.statusCode == 200) {
+        final file = File(savePath);
+
+        await file.writeAsBytes(
+          res.bodyBytes,
+        );
+
+        return file;
+      }
+
+      if (kDebugMode) {
+        print(
+          'ApiService: Download failed -> '
+          '${res.statusCode}: ${res.body}',
+        );
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Download error -> $e',
+        );
+      }
+    }
+
+    return null;
+  }
+
+  // ------------------------------------------------------------
+  // DOWNLOAD FILE (STREAMED)
+  // ------------------------------------------------------------
+  //
+  // Streams the file straight to disk instead of buffering the
+  // whole body in memory, so large files do not spike RAM. Reports
+  // progress as bytes arrive. Cancellable mid-flight.
+  //
+  // The laptop already streams this endpoint (FileResponse), so
+  // no server change is required.
+
+  static Future<File?> downloadFileStreamed({
+    required String filePath,
+    required String savePath,
+    void Function(double progress)? onProgress,
+    bool Function()? isCancelled,
+
+    /// Called once, before the first chunk, with the value of the
+    /// Content-Length header. Receives -1 when the server does not send
+    /// one (chunked responses). D52: without this the caller had no way
+    /// to learn the size until the download finished, so every byte
+    /// counter read 0 for the whole transfer and then jumped to full.
+    void Function(int totalBytes)? onTotalBytes,
+  }) async {
+    final client = http.Client();
+
+    try {
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/files/download',
+      ).replace(
+        queryParameters: {
+          'file_path': filePath,
+        },
+      );
+
+      final request = http.Request('GET', uri);
+      request.headers.addAll(_authHeaders());
+
+      final response = await client.send(request);
+
+      if (response.statusCode == 401) {
+        await _handleUnauthorized();
+        return null;
+      }
+
+      if (response.statusCode != 200) {
+        if (kDebugMode) {
+          print(
+              'ApiService: streamed download failed -> ${response.statusCode}');
+        }
+        return null;
+      }
+
+      final total = response.contentLength ?? -1;
+      var received = 0;
+
+      if (onTotalBytes != null) {
+        onTotalBytes(total);
+      }
+
+      final file = File(savePath);
+      final sink = file.openWrite();
+
+      try {
+        await for (final chunk in response.stream) {
+          if (isCancelled != null && isCancelled()) {
+            await sink.close();
+            try {
+              if (await file.exists()) {
+                await file.delete();
+              }
+            } catch (_) {
+              // best-effort cleanup
+            }
+            return null;
+          }
+
+          sink.add(chunk);
+          received += chunk.length;
+
+          if (onProgress != null && total > 0) {
+            onProgress(received / total);
+          }
+        }
+      } finally {
+        await sink.close();
+      }
+
+      if (onProgress != null) {
+        onProgress(1.0);
+      }
+
+      return file;
+    } catch (e) {
+      if (kDebugMode) {
+        print('ApiService: streamed download error -> $e');
+      }
+    } finally {
+      client.close();
+    }
+
+    return null;
+  }
+
+  // ------------------------------------------------------------
+  // CREATE FOLDER
+  // ------------------------------------------------------------
+
+  static Future<bool> createFolder(
+    String? parentPath,
+    String folderName,
+  ) async {
+    try {
+      final res = await http.post(
+        Uri.parse(
+          '$_baseUrl/api/v1/files/create-folder',
+        ),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'parent_directory': parentPath ?? '',
+          'folder_name': folderName,
+        }),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return false;
+      }
+
+      if (kDebugMode) {
+        print(
+          'ApiService: Create folder status -> '
+          '${res.statusCode}',
+        );
+
+        print(
+          'ApiService: Create folder response -> '
+          '${res.body}',
+        );
+      }
+
+      return res.statusCode == 200 || res.statusCode == 201;
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Create folder error -> $e',
+        );
+      }
+
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // STORAGE
+  // ------------------------------------------------------------
+
+  static Future<ApiResult<Map<String, double>>> fetchStorageResult() async {
+    try {
+      final res = await http.get(
+        Uri.parse(
+          '$_baseUrl/api/v1/storage',
+        ),
+        headers: _authHeaders(),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<Map<String, double>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+
+        // 0.0, not 512.0. The old fallback invented a 512 GB disk when
+        // the laptop did not report one, so the storage card drew a
+        // convincing bar for a number nobody measured. If the server
+        // sends no total, the UI must show no total.
+        return ApiResult<Map<String, double>>.success({
+          'usedGb': (data['used_gb'] ?? data['usedGb'] ?? 0.0).toDouble(),
+          'totalGb': (data['total_gb'] ?? data['totalGb'] ?? 0.0).toDouble(),
+        });
+      }
+
+      return ApiResult<Map<String, double>>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Fetch storage error -> $e',
+        );
+      }
+
+      return ApiResult<Map<String, double>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Legacy shape. Prefer [fetchStorageResult].
+  static Future<Map<String, double>?> fetchStorage() async {
+    final result = await fetchStorageResult();
+
+    return result.isSuccess ? result.data : null;
+  }
+
+  // ------------------------------------------------------------
+  // PLANS (F8 / D26)
+  // ------------------------------------------------------------
+  //
+  // Prices and limits come from the online service, never from the
+  // app. Public endpoint, so no auth headers and no 401 handling.
+  // Succeeds only when both plans arrive with a usable price.
+
+  static Future<ApiResult<Map<String, PlanInfo>>> fetchPlansResult() async {
+    try {
+      final res = await http
+          .get(Uri.parse('$_onlineBaseUrl/api/v1/plans'))
+          .timeout(const Duration(seconds: 10));
+
+      if (res.statusCode != 200) {
+        AppLog.w('ApiService', 'Plans request failed: ${res.statusCode}');
+        return ApiResult<Map<String, PlanInfo>>.failure(
+          _failureFromResponse(res, scope: ApiScope.online),
+        );
+      }
+
+      final decoded = jsonDecode(res.body);
+      final plans = <String, PlanInfo>{};
+
+      if (decoded is Map && decoded['plans'] is List) {
+        for (final raw in decoded['plans'] as List) {
+          final plan = PlanInfo.fromJson(raw);
+          if (plan != null) {
+            plans[plan.id] = plan;
+          }
+        }
+      }
+
+      if (plans.containsKey('basic') && plans.containsKey('premium')) {
+        return ApiResult<Map<String, PlanInfo>>.success(plans);
+      }
+
+      AppLog.w('ApiService', 'Plans response missing a plan or price');
+      return ApiResult<Map<String, PlanInfo>>.error(
+        FailureKind.malformedResponse,
+        defaultMessageFor(
+          FailureKind.malformedResponse,
+          scope: ApiScope.online,
+        ),
+        scope: ApiScope.online,
+        statusCode: res.statusCode,
+      );
+    } catch (e) {
+      AppLog.w('ApiService', 'Plans request error: $e');
+      return ApiResult<Map<String, PlanInfo>>.failure(
+        _failureFromException(e, scope: ApiScope.online),
+      );
+    }
+  }
+
+  // ------------------------------------------------------------
+  // SYSTEM INFO
+  // ------------------------------------------------------------
+
+  static Future<ApiResult<Map<String, dynamic>>> fetchSystemInfoResult() async {
+    try {
+      final res = await http.get(
+        Uri.parse(
+          '$_baseUrl/api/v1/system/info',
+        ),
+        headers: _authHeaders(),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<Map<String, dynamic>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+
+        if (decoded is Map<String, dynamic>) {
+          return ApiResult<Map<String, dynamic>>.success(decoded);
+        }
+
+        return ApiResult<Map<String, dynamic>>.error(
+          FailureKind.malformedResponse,
+          defaultMessageFor(FailureKind.malformedResponse),
+          scope: ApiScope.laptop,
+          statusCode: res.statusCode,
+        );
+      }
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Fetch system info error -> $e',
+        );
+      }
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Legacy shape. Prefer [fetchSystemInfoResult].
+  static Future<Map<String, dynamic>?> fetchSystemInfo() async {
+    final result = await fetchSystemInfoResult();
+
+    return result.isSuccess ? result.data : null;
+  }
+
+  // ------------------------------------------------------------
+  // REACTIVATE THIS LAPTOP
+  // ------------------------------------------------------------
+  //
+  // Asks the laptop to reactivate itself with the Online Backend.
+  // Used when the laptop has been removed from the account and was
+  // refused re-registration. The laptop proxies the real backend
+  // call, so the app never talks to the backend directly here.
+  //
+  // Returns a typed result so the UI can show the right message.
+
+  static Future<LaptopReactivateResult> reactivateLaptop() async {
+    try {
+      final res = await http.post(
+        Uri.parse(
+          '$_baseUrl/api/v1/system/reactivate',
+        ),
+        headers: _authHeaders(),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return const LaptopReactivateResult(
+          success: false,
+          message: 'Your session has expired. Please log in again.',
+        );
+      }
+
+      if (res.statusCode == 200) {
+        return LaptopReactivateResult(
+          success: true,
+          message: _safeDetail(
+            res.body,
+            fallback: 'This laptop has been reactivated.',
+          ),
+        );
+      }
+
+      // 403 (Basic limit full), 404 (not registered), 409 (could not
+      // reactivate) and 503 all carry a safe "detail" message from
+      // the laptop; surface it verbatim.
+      return LaptopReactivateResult(
+        success: false,
+        message: _safeDetail(
+          res.body,
+          fallback: 'Unable to reactivate this laptop. Please try again.',
+        ),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Reactivate laptop error -> $e',
+        );
+      }
+
+      return const LaptopReactivateResult(
+        success: false,
+        message: 'Could not reach your laptop. Please try again.',
+      );
+    }
+  }
+
+  // ------------------------------------------------------------
+  // RENAME FILE
+  // ------------------------------------------------------------
+
+  static Future<bool> renameFile(
+    String oldPath,
+    String newName,
+  ) async {
+    try {
+      final res = await http.post(
+        Uri.parse(
+          '$_baseUrl/api/v1/files/rename',
+        ),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'old_path': oldPath,
+          'new_name': newName,
+        }),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return false;
+      }
+
+      return res.statusCode == 200;
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Rename error -> $e',
+        );
+      }
+
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // DELETE FILE
+  // ------------------------------------------------------------
+
+  static Future<bool> deleteFile({
+    required String path,
+  }) async {
+    try {
+      final res = await http.delete(
+        Uri.parse(
+          '$_baseUrl/api/v1/files/delete',
+        ),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'target_path': path,
+        }),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return false;
+      }
+
+      if (kDebugMode) {
+        print(
+          'ApiService: Delete status -> '
+          '${res.statusCode}',
+        );
+
+        print(
+          'ApiService: Delete response -> '
+          '${res.body}',
+        );
+      }
+
+      return res.statusCode == 200;
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Delete error -> $e',
+        );
+      }
+
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // ALLOWED FOLDERS
+  // ------------------------------------------------------------
+
+  static Future<ApiResult<List<Map<String, dynamic>>>>
+      fetchAllowedFoldersResult() async {
+    try {
+      final res = await http.get(
+        Uri.parse(
+          '$_baseUrl/api/v1/folders/allowed',
+        ),
+        headers: _authHeaders(),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<List<Map<String, dynamic>>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+
+        if (data is List) {
+          return ApiResult<List<Map<String, dynamic>>>.success(
+            List<Map<String, dynamic>>.from(data),
+          );
+        }
+
+        return ApiResult<List<Map<String, dynamic>>>.error(
+          FailureKind.malformedResponse,
+          defaultMessageFor(FailureKind.malformedResponse),
+          scope: ApiScope.laptop,
+          statusCode: res.statusCode,
+        );
+      }
+
+      if (kDebugMode) {
+        print(
+          'ApiService: Fetch allowed folders failed -> '
+          '${res.statusCode}: ${res.body}',
+        );
+      }
+
+      return ApiResult<List<Map<String, dynamic>>>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Fetch allowed folders error -> $e',
+        );
+      }
+
+      return ApiResult<List<Map<String, dynamic>>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Legacy shape. Prefer [fetchAllowedFoldersResult].
+  static Future<List<Map<String, dynamic>>> fetchAllowedFolders() async {
+    final result = await fetchAllowedFoldersResult();
+
+    return result.orElse(<Map<String, dynamic>>[]);
+  }
+
+  static Future<bool> removeAllowedFolder(
+    int folderId,
+  ) async {
+    try {
+      final res = await http.delete(
+        Uri.parse(
+          '$_baseUrl/api/v1/folders/allowed/$folderId',
+        ),
+        headers: _authHeaders(),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return false;
+      }
+
+      if (kDebugMode) {
+        print(
+          'ApiService: Remove folder status -> '
+          '${res.statusCode}',
+        );
+
+        print(
+          'ApiService: Remove folder response -> '
+          '${res.body}',
+        );
+      }
+
+      return res.statusCode == 200;
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Remove folder error -> $e',
+        );
+      }
+
+      return false;
+    }
+  }
+
+  static Future<bool> allowFolder({
+    required String folderAlias,
+    required String absolutePath,
+  }) async {
+    try {
+      final res = await http.post(
+        Uri.parse(
+          '$_baseUrl/api/v1/folders/allow',
+        ),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'folder_alias': folderAlias,
+          'absolute_path': absolutePath,
+        }),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return false;
+      }
+
+      if (kDebugMode) {
+        print(
+          'ApiService: Allow folder status -> '
+          '${res.statusCode}',
+        );
+
+        print(
+          'ApiService: Allow folder response -> '
+          '${res.body}',
+        );
+      }
+
+      return res.statusCode == 200 || res.statusCode == 201;
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Allow folder error -> $e',
+        );
+      }
+
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // UPLOAD FILE
+  // ------------------------------------------------------------
+
+  static Future<bool> uploadFile({
+    required File file,
+    String? destinationDirectory,
+    void Function(double)? onProgress,
+  }) async {
+    try {
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/files/upload',
+      ).replace(
+        queryParameters: {
+          if (destinationDirectory != null && destinationDirectory.isNotEmpty)
+            'destination_directory': destinationDirectory,
+        },
+      );
+
+      final request = http.MultipartRequest(
+        'POST',
+        uri,
+      );
+
+      AppLog.d('ApiService', 'uploadFile: request created');
+
+      if (_localToken != null && _localToken!.isNotEmpty) {
+        request.headers['Authorization'] = 'Bearer $_localToken';
+      }
+
+      request.files.add(
+        await http.MultipartFile.fromPath(
+          'file',
+          file.path,
+        ),
+      );
+
+      AppLog.d('ApiService', 'uploadFile: sending request');
+
+      final streamedResponse = await request.send();
+
+      AppLog.d('ApiService', 'uploadFile: response received');
+
+      AppLog.d(
+        'ApiService',
+        'uploadFile: status = ${streamedResponse.statusCode}',
+      );
+
+      final response = await http.Response.fromStream(
+        streamedResponse,
+      );
+
+      AppLog.body('ApiService', 'uploadFile: response body =', response.body);
+
+      if (response.statusCode == 401) {
+        await _handleUnauthorized();
+        return false;
+      }
+
+      return response.statusCode == 200 || response.statusCode == 201;
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Upload error -> $e',
+        );
+      }
+
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // PAIR LAPTOP
+  // ------------------------------------------------------------
+
+  /// D54: turn the laptop's refusal into a message for the user.
+  static String _pairErrorMessage(http.Response res) {
+    String? detail;
+
+    try {
+      final body = jsonDecode(res.body);
+
+      if (body is Map && body['detail'] is String) {
+        detail = body['detail'] as String;
+      }
+    } catch (_) {
+      detail = null;
+    }
+
+    if (res.statusCode == 400 &&
+        (detail == null || detail == 'Invalid pairing code')) {
+      return 'Pairing failed. Check the code and try again.';
+    }
+
+    if (detail != null && detail.isNotEmpty) {
+      return detail;
+    }
+
+    return 'Pairing failed (error ${res.statusCode}). Please try again.';
+  }
+
+  static Future<bool> pairLaptop(
+    String pairingCode, {
+    bool reactivate = false,
+  }) async {
+    lastPairError = null;
+    lastPairNeedsReactivation = false;
+
+    if (_onlineToken == null || _onlineToken!.isEmpty) {
+      lastPairError = 'You are not signed in. Sign in, then pair again.';
+
+      return false;
+    }
+
+    try {
+      final res = await http.post(
+        Uri.parse(
+          '$_baseUrl/api/v1/system/pair',
+        ),
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'pairing_code': pairingCode.trim(),
+          'user_token': _onlineToken,
+          'reactivate': reactivate,
+        }),
+      );
+
+      if (kDebugMode) {
+        print(
+          'PAIR STATUS: ${res.statusCode}',
+        );
+
+        print(
+          'PAIR RESPONSE: ${res.body}',
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+
+        final localToken = data['local_token'];
+
+        if (localToken == null || localToken.toString().isEmpty) {
+          lastPairError =
+              'The laptop did not return a session. Please try again.';
+
+          return false;
+        }
+
+        _localToken = localToken.toString();
+
+        await _writeSecure(_secureLocalToken, _localToken!);
+
+        return true;
+      }
+
+      lastPairError = _pairErrorMessage(res);
+
+      // D60: ask only once. If a confirmed reactivation still ends in
+      // 409, show the message instead of asking again.
+      lastPairNeedsReactivation = res.statusCode == 409 && !reactivate;
+
+      return false;
+    } catch (e) {
+      lastPairError = 'Could not reach your laptop. Make sure the My Cloud '
+          'Server is running, then try again.';
+
+      if (kDebugMode) {
+        print(
+          'ApiService: Pair laptop error -> $e',
+        );
+      }
+
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // TYPED FILE-OPERATION VARIANTS (additive - P4 #12 / alternative E)
+  // ------------------------------------------------------------
+  //
+  // These do NOT replace the bool-returning methods above; those are
+  // unchanged and every existing caller keeps working. The *Typed
+  // variants exist so a caller that wants a precise reason can get the
+  // real HTTP status and the server's safe `detail` message instead of
+  // a bare `false`.
+  //
+  // The request logic is intentionally duplicated from the existing
+  // methods rather than shared: reusing them would mean editing working
+  // code, which this change deliberately avoids. Keep the two in step
+  // if the endpoints ever change.
+
+  /// Pumps a finalised multipart body into [request], counting bytes and
+  /// honouring cancellation. Returns true if it stopped early because
+  /// [isCancelled] went true. Always closes the sink.
+  static Future<bool> _pumpUploadBody({
+    required http.StreamedRequest request,
+    required Stream<List<int>> body,
+    required int totalBytes,
+    void Function(double)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    var sent = 0;
+    var cancelled = false;
+
+    try {
+      await for (final chunk in body) {
+        if (isCancelled != null && isCancelled()) {
+          cancelled = true;
+          break;
+        }
+
+        request.sink.add(chunk);
+        sent += chunk.length;
+
+        if (onProgress != null && totalBytes > 0) {
+          onProgress(sent / totalBytes);
+        }
+      }
+    } finally {
+      // Closing a short body makes the request fail, which is exactly
+      // what cancellation should do: the laptop never sees a complete
+      // upload, so it writes nothing.
+      request.sink.close();
+    }
+
+    return cancelled;
+  }
+
+  /// Typed upload. Same request as uploadFile(); adds status + reason,
+  /// plus live progress and cancellation.
+  static Future<UploadResult> uploadFileTyped({
+    required File file,
+    String? destinationDirectory,
+    void Function(double)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    const UploadResult cancelledResult = UploadResult(
+      success: false,
+      statusCode: null,
+      message: 'Upload cancelled.',
+    );
+
+    final client = http.Client();
+
+    try {
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/files/upload',
+      ).replace(
+        queryParameters: {
+          if (destinationDirectory != null && destinationDirectory.isNotEmpty)
+            'destination_directory': destinationDirectory,
+        },
+      );
+
+      // Built only to produce a correct multipart body and its
+      // Content-Type boundary; it is never sent directly.
+      final multipart = http.MultipartRequest('POST', uri);
+
+      if (_localToken != null && _localToken!.isNotEmpty) {
+        multipart.headers['Authorization'] = 'Bearer $_localToken';
+      }
+
+      multipart.files.add(
+        await http.MultipartFile.fromPath('file', file.path),
+      );
+
+      final int totalBytes = multipart.contentLength;
+      final Stream<List<int>> body = multipart.finalize();
+
+      final request = http.StreamedRequest('POST', uri);
+      request.headers.addAll(multipart.headers);
+      request.contentLength = totalBytes;
+
+      // Started, not awaited: send() has to be consuming the sink for
+      // the pump to make progress.
+      final Future<bool> pump = _pumpUploadBody(
+        request: request,
+        body: body,
+        totalBytes: totalBytes,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+      );
+
+      http.StreamedResponse streamedResponse;
+
+      try {
+        streamedResponse = await client.send(request);
+      } catch (e) {
+        final stoppedEarly = await pump.catchError((Object _) => true);
+        if (stoppedEarly || (isCancelled != null && isCancelled())) {
+          return cancelledResult;
+        }
+        rethrow;
+      }
+
+      final stoppedEarly = await pump.catchError((Object _) => true);
+      if (stoppedEarly) {
+        return cancelledResult;
+      }
+
+      final response = await http.Response.fromStream(streamedResponse);
+
+      if (response.statusCode == 401) {
+        await _handleUnauthorized();
+        return UploadResult(
+          success: false,
+          statusCode: 401,
+          message: 'Your session has expired. Please log in again.',
+        );
+      }
+
+      final ok = response.statusCode == 200 || response.statusCode == 201;
+
+      if (ok && onProgress != null) {
+        onProgress(1.0);
+      }
+
+      // S6. A laptop running the new server.py may attach a note to a
+      // successful upload. An older laptop never does, and then
+      // nothing changes.
+      final String? notice = ok ? _uploadNotice(response.body) : null;
+
+      return UploadResult(
+        success: ok,
+        statusCode: response.statusCode,
+        message: ok
+            ? (notice ?? 'File uploaded successfully.')
+            : _safeDetail(
+                response.body,
+                fallback: 'Upload failed',
+              ),
+        notice: notice,
+      );
+    } catch (e) {
+      if (isCancelled != null && isCancelled()) {
+        return cancelledResult;
+      }
+
+      if (kDebugMode) {
+        print('ApiService: Typed upload error -> $e');
+      }
+
+      return const UploadResult(
+        success: false,
+        statusCode: null,
+        message: 'Could not reach your laptop. Please try again.',
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Typed rename. Same request as renameFile(); adds status + reason.
+  static Future<FileOpResult> renameFileTyped(
+    String oldPath,
+    String newName,
+  ) async {
+    try {
+      final res = await http.post(
+        Uri.parse('$_baseUrl/api/v1/files/rename'),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'old_path': oldPath,
+          'new_name': newName,
+        }),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return const FileOpResult(
+          success: false,
+          statusCode: 401,
+          message: 'Your session has expired. Please log in again.',
+        );
+      }
+
+      final ok = res.statusCode == 200;
+
+      return FileOpResult(
+        success: ok,
+        statusCode: res.statusCode,
+        message: ok
+            ? 'Renamed successfully.'
+            : _safeDetail(res.body, fallback: 'Rename failed'),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print('ApiService: Typed rename error -> $e');
+      }
+
+      return const FileOpResult(
+        success: false,
+        statusCode: null,
+        message: 'Could not reach your laptop. Please try again.',
+      );
+    }
+  }
+
+  /// Typed delete. Same request as deleteFile(); adds status + reason.
+  static Future<FileOpResult> deleteFileTyped({
+    required String path,
+  }) async {
+    try {
+      final res = await http.delete(
+        Uri.parse('$_baseUrl/api/v1/files/delete'),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'target_path': path,
+        }),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return const FileOpResult(
+          success: false,
+          statusCode: 401,
+          message: 'Your session has expired. Please log in again.',
+        );
+      }
+
+      final ok = res.statusCode == 200;
+
+      return FileOpResult(
+        success: ok,
+        statusCode: res.statusCode,
+        message: ok
+            ? 'Deleted successfully.'
+            : _safeDetail(res.body, fallback: 'Delete failed'),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print('ApiService: Typed delete error -> $e');
+      }
+
+      return const FileOpResult(
+        success: false,
+        statusCode: null,
+        message: 'Could not reach your laptop. Please try again.',
+      );
+    }
+  }
+
+  /// Typed create-folder. Same request as createFolder(); adds reason.
+  static Future<FileOpResult> createFolderTyped(
+    String? parentPath,
+    String folderName,
+  ) async {
+    try {
+      final res = await http.post(
+        Uri.parse('$_baseUrl/api/v1/files/create-folder'),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'parent_directory': parentPath ?? '',
+          'folder_name': folderName,
+        }),
+      );
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+        return const FileOpResult(
+          success: false,
+          statusCode: 401,
+          message: 'Your session has expired. Please log in again.',
+        );
+      }
+
+      final ok = res.statusCode == 200;
+
+      return FileOpResult(
+        success: ok,
+        statusCode: res.statusCode,
+        message: ok
+            ? 'Folder created successfully.'
+            : _safeDetail(res.body, fallback: 'Could not create folder'),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print('ApiService: Typed create-folder error -> $e');
+      }
+
+      return const FileOpResult(
+        success: false,
+        statusCode: null,
+        message: 'Could not reach your laptop. Please try again.',
+      );
+    }
+  }
+  // ------------------------------------------------------------
+  // TEMPORARY ONLINE TOKEN REFRESH FAILURE TEST
+  // ------------------------------------------------------------
+
+  // ------------------------------------------------------------
+  // CLOUD SAVES (F10 Phase 1b)
+  //
+  // The laptop sends a file straight to the user's OneDrive. The phone
+  // only starts the job, follows it and can cancel it.
+  //
+  // These calls always go to the laptop's REMOTE address (the secure
+  // tunnel), even when the phone is on the same Wi-Fi. The laptop
+  // refuses cloud saves over plain LAN HTTP (403 export_needs_tunnel),
+  // because the request carries the upload address, which is a
+  // credential for that file. The address is never logged here.
+  // ------------------------------------------------------------
+
+  static Future<String?> _exportBaseUrl() async {
+    final known = _remoteAddress;
+    if (known != null && known.startsWith('https://')) return known;
+    if (_connectionMode == 'remote' && _baseUrl.startsWith('https://')) {
+      return _baseUrl;
+    }
+    final fetched = await _fetchRemoteAddress();
+    if (fetched != null && fetched.startsWith('https://')) {
+      _remoteAddress = fetched;
+      return fetched;
+    }
+    return null;
+  }
+
+  static Future<ExportSupport> _exportHealth(String base) async {
+    try {
+      final res = await http
+          .get(Uri.parse('$base/api/v1/health'))
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200) return ExportSupport.unreachable;
+      final data = jsonDecode(res.body);
+      if (data is! Map || data['service'] != 'j-cloud-laptop') {
+        return ExportSupport.unreachable;
+      }
+      final features = data['features'];
+      if (features is List && features.contains('exports')) {
+        return ExportSupport.supported;
+      }
+      return ExportSupport.laptopNeedsUpdate;
+    } catch (e) {
+      AppLog.w('ApiService', 'Cloud-save check failed (${e.runtimeType})');
+      return ExportSupport.unreachable;
+    }
+  }
+
+  /// Can the laptop do a cloud save right now? A stale tunnel address
+  /// (the tunnel changes when the laptop restarts) is refreshed once.
+  static Future<ExportSupport> checkExportSupport() async {
+    final base = await _exportBaseUrl();
+    if (base == null) return ExportSupport.noRemoteAccess;
+
+    var support = await _exportHealth(base);
+    if (support == ExportSupport.unreachable) {
+      final fresh = await _fetchRemoteAddress();
+      if (fresh != null && fresh.startsWith('https://') && fresh != base) {
+        _remoteAddress = fresh;
+        support = await _exportHealth(fresh);
+      }
+    }
+    return support;
+  }
+
+  static String _exportMessage(String? code, http.Response res) {
+    switch (code) {
+      case 'export_premium_required':
+        return 'Saving to the cloud is part of the Premium plan.';
+      case 'export_needs_tunnel':
+        return 'Cloud saves only work through remote access. Check that '
+            'remote access is on in the laptop app.';
+      case 'export_queue_full':
+        return 'The laptop is already handling several cloud saves. Try '
+            'again when one finishes.';
+      case 'export_file_missing':
+        return 'That file is no longer on the laptop.';
+      case 'export_file_changed':
+        return 'The file changed on the laptop. Refresh and try again.';
+      case 'export_bad_destination':
+        return 'The laptop did not accept that cloud destination.';
+    }
+    if (res.statusCode == 401) {
+      return 'Your laptop session has ended. Sign in again.';
+    }
+    return _safeDetail(
+      res.body,
+      fallback: 'The laptop could not start the cloud save.',
+    );
+  }
+
+  /// Ask the laptop to send [path] to the cloud upload address.
+  static Future<ExportStart> startExport({
+    required String path,
+    required String provider,
+    required String sessionUrl,
+    required int totalBytes,
+    String? fileName,
+  }) async {
+    final base = await _exportBaseUrl();
+    if (base == null) {
+      return const ExportStart.failed(
+        'Remote access to your laptop is not available. Turn it on in the '
+        'laptop app, then try again.',
+      );
+    }
+
+    try {
+      final res = await http
+          .post(
+            Uri.parse('$base/api/v1/exports'),
+            headers: _authHeaders(),
+            body: jsonEncode(<String, dynamic>{
+              'path': path,
+              'provider': provider,
+              'session_url': sessionUrl,
+              'total_bytes': totalBytes,
+              if (fileName != null) 'file_name': fileName,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final data = jsonDecode(res.body);
+        final id = data is Map ? data['job_id'] : null;
+        if (id != null) return ExportStart.started(id.toString());
+        return const ExportStart.failed(
+          'The laptop did not confirm the save. Try again.',
+        );
+      }
+
+      final code = _errorCode(res);
+      AppLog.w('ApiService', 'Cloud save refused -> ${res.statusCode} $code');
+      return ExportStart.failed(_exportMessage(code, res), code: code);
+    } on TimeoutException {
+      return const ExportStart.failed(
+        'The laptop took too long to answer. Try again.',
+      );
+    } catch (e) {
+      AppLog.w('ApiService', 'Cloud save start failed (${e.runtimeType})');
+      return const ExportStart.failed(
+        'Could not reach your laptop. Try again.',
+      );
+    }
+  }
+
+  /// Current state of a cloud save, or null when the laptop could not
+  /// be reached this time.
+  static Future<ExportJobStatus?> fetchExport(String jobId) async {
+    final base = await _exportBaseUrl();
+    if (base == null) return null;
+
+    try {
+      final res = await http
+          .get(
+            Uri.parse('$base/api/v1/exports/${Uri.encodeComponent(jobId)}'),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (res.statusCode == 404) return const ExportJobStatus.missing();
+      if (res.statusCode == 401) return const ExportJobStatus.signedOut();
+      if (res.statusCode != 200) return null;
+
+      final data = jsonDecode(res.body);
+      if (data is! Map) return null;
+      return ExportJobStatus.fromJson(data.cast<String, dynamic>());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// F10 Phase 3. The laptop's most recent cloud saves for this account
+  /// (newest first, at most 50), or null when it could not be reached.
+  static Future<List<ExportJobStatus>?> listExports() async {
+    final base = await _exportBaseUrl();
+    if (base == null) return null;
+
+    try {
+      final res = await http
+          .get(
+            Uri.parse('$base/api/v1/exports'),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return null;
+
+      final data = jsonDecode(res.body);
+      if (data is! Map) return null;
+      final list = data['exports'];
+      if (list is! List) return null;
+
+      final out = <ExportJobStatus>[];
+      for (final item in list) {
+        if (item is Map) {
+          out.add(ExportJobStatus.fromJson(item.cast<String, dynamic>()));
+        }
+      }
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Ask the laptop to stop a cloud save. True when it accepted.
+  static Future<bool> cancelExport(String jobId) async {
+    final base = await _exportBaseUrl();
+    if (base == null) return false;
+
+    try {
+      final res = await http
+          .post(
+            Uri.parse(
+              '$base/api/v1/exports/${Uri.encodeComponent(jobId)}/cancel',
+            ),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+/// What the laptop said about a preview request.
+enum PreviewAccess {
+  /// The laptop will serve it.
+  allowed,
+
+  /// Refused because the current plan does not include it.
+  planLimit,
+
+  /// The laptop has no preview for this file type (415).
+  unsupported,
+
+  /// Refused for any other reason, or unreachable.
+  failed,
+}
+
+/// The start of a text file, as shown by the viewer (F1).
+class PreviewText {
+  const PreviewText({required this.text, required this.truncated});
+
+  final String text;
+
+  /// True when the file is longer than what was read.
+  final bool truncated;
+}
+
+/// One plan as described by the online service (F8 / D26).
+/// A null limit means the plan has no limit.
+class PlanInfo {
+  const PlanInfo({
+    required this.id,
+    required this.priceNgn,
+    required this.billing,
+    this.uploadLimitPerDay,
+    this.downloadLimitPerDay,
+    this.laptopLimit,
+  });
+
+  final String id;
+  final int priceNgn;
+
+  /// 'one_time' or 'monthly'.
+  final String billing;
+
+  final int? uploadLimitPerDay;
+  final int? downloadLimitPerDay;
+  final int? laptopLimit;
+
+  bool get isMonthly => billing == 'monthly';
+
+  /// For example "₦499" or "₦1,500".
+  String get priceLabel {
+    final digits = priceNgn.toString();
+    final out = StringBuffer();
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) {
+        out.write(',');
+      }
+      out.write(digits[i]);
+    }
+    return '₦$out';
+  }
+
+  static int? _int(Object? v) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v);
+    return null;
+  }
+
+  /// Null when the entry has no id or no positive price.
+  static PlanInfo? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final id = raw['id'];
+    final price = _int(raw['price_ngn']);
+    if (id is! String || id.isEmpty || price == null || price <= 0) {
+      return null;
+    }
+    final billing = raw['billing'];
+    return PlanInfo(
+      id: id,
+      priceNgn: price,
+      billing: billing is String ? billing : '',
+      uploadLimitPerDay: _int(raw['upload_limit_per_day']),
+      downloadLimitPerDay: _int(raw['download_limit_per_day']),
+      laptopLimit: _int(raw['laptop_limit']),
+    );
+  }
+}
+
+// ------------------------------------------------------------
+// CLOUD SAVE TYPES (F10)
+// ------------------------------------------------------------
+
+/// Whether the laptop can do a cloud save right now.
+enum ExportSupport {
+  /// Reachable through the tunnel and advertises "exports".
+  supported,
+
+  /// No remote (tunnel) address is known for the laptop.
+  noRemoteAccess,
+
+  /// Reachable, but the laptop app is older than cloud saves.
+  laptopNeedsUpdate,
+
+  /// Could not reach the laptop through the tunnel.
+  unreachable,
+}
+
+/// Result of asking the laptop to start a cloud save.
+class ExportStart {
+  const ExportStart.started(this.jobId)
+      : message = null,
+        code = null;
+
+  const ExportStart.failed(this.message, {this.code}) : jobId = null;
+
+  final String? jobId;
+  final String? message;
+  final String? code;
+}
+
+/// One reading of a cloud save's state on the laptop.
+class ExportJobStatus {
+  const ExportJobStatus({
+    required this.status,
+    this.sentBytes = 0,
+    this.totalBytes = -1,
+    this.errorCode,
+    this.message,
+    this.jobId,
+    this.provider,
+    this.fileName,
+  });
+
+  /// The laptop has no such job (404).
+  const ExportJobStatus.missing() : this(status: 'missing');
+
+  /// The laptop session ended (401).
+  const ExportJobStatus.signedOut() : this(status: 'signed_out');
+
+  factory ExportJobStatus.fromJson(Map<String, dynamic> json) {
+    final sent = json['sent_bytes'];
+    final total = json['total_bytes'];
+    return ExportJobStatus(
+      status: json['status']?.toString() ?? 'unknown',
+      sentBytes: sent is num ? sent.toInt() : 0,
+      totalBytes: total is num ? total.toInt() : -1,
+      errorCode: json['error_code']?.toString(),
+      message: json['message']?.toString(),
+      jobId: json['job_id']?.toString(),
+      provider: json['provider']?.toString(),
+      fileName: json['file_name']?.toString(),
+    );
+  }
+
+  /// queued, running, done, failed, cancelled (from the laptop), or
+  /// missing / signed_out (from this phone).
+  final String status;
+  final int sentBytes;
+  final int totalBytes;
+  final String? errorCode;
+  final String? message;
+
+  /// F10 Phase 3. Filled in when the laptop sends them (always for
+  /// listExports).
+  final String? jobId;
+  final String? provider;
+  final String? fileName;
+}

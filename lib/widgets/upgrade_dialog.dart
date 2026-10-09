@@ -1,0 +1,209 @@
+// lib/widgets/upgrade_dialog.dart
+//
+// One place where a plan limit is explained to the user.
+//
+// WHY THIS EXISTS
+// ---------------
+// Before this, a plan limit surfaced as a bare error message. The
+// user saw "Premium subscription is required to create folders" and
+// had no idea what to do about it. Worse, the same 403 status is
+// returned for sandbox refusals and auth failures, so a plan limit
+// was indistinguishable from a bug.
+//
+// This dialog turns a plan limit into a decision: here is what you
+// tried, here is why it needs a different plan, here is the button.
+//
+// VERIFIED AGAINST LIVE SOURCE
+// ----------------------------
+//   AppColors.surface / accent / textPrimary / textSecondary / danger
+//   AppSpacing.sm / md / lg / xl / xxl
+//   SubscriptionScreen  -> ../screens/subscription_screen.dart
+//
+// Imports only what it uses. If any theme token name differs in
+// your build, the analyzer will name it and it is a one-word fix.
+
+import 'package:flutter/material.dart';
+
+import '../screens/subscription_screen.dart';
+import '../theme/app_colors.dart';
+import '../theme/app_tokens.dart';
+
+/// Which plan the user needs.
+enum UpgradeTarget {
+  /// Basic is needed — the account is currently Locked.
+  basic,
+
+  /// Premium is needed — the account is currently Basic.
+  premium,
+}
+
+class UpgradeDialog {
+  UpgradeDialog._();
+
+  /// Show the upgrade prompt for a blocked action.
+  ///
+  /// [feature] names what the user tried to do, in their own words —
+  /// "view videos", "create folders", "access files remotely". It
+  /// MUST be filled in by the caller; a generic "this feature" reads
+  /// as a paywall.
+  ///
+  /// [reason] is one sentence explaining WHY that plan is needed.
+  ///
+  /// Returns true when the user chose to upgrade.
+  static Future<bool> show(
+    BuildContext context, {
+    required UpgradeTarget target,
+    required String feature,
+    required String reason,
+  }) async {
+    final isPremium = target == UpgradeTarget.premium;
+
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: AppColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          title: Row(
+            children: [
+              Icon(
+                isPremium
+                    ? Icons.workspace_premium_outlined
+                    : Icons.lock_open_outlined,
+                color: AppColors.accent,
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text(
+                  isPremium ? 'Premium required' : 'Basic required',
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                // Names the action the user actually attempted, so
+                // the dialog never reads as a generic paywall.
+                'You tried to $feature.',
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 14,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              Text(
+                reason,
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 13,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text(
+                'Not now',
+                style: TextStyle(color: AppColors.textSecondary),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.accent,
+                foregroundColor: Colors.black,
+              ),
+              child: Text(
+                isPremium ? 'Upgrade to Premium' : 'Upgrade to Basic',
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (result != true) return false;
+
+    // Route to the purchase. This dialog never sells anything
+    // itself — SubscriptionScreen stays the only place that owns
+    // payment, so pricing and Paystack logic live in exactly one
+    // place.
+    if (context.mounted) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const SubscriptionScreen(),
+        ),
+      );
+    }
+
+    return true;
+  }
+
+  // ------------------------------------------------------------
+  // CONVENIENCE WRAPPERS
+  // ------------------------------------------------------------
+  //
+  // These exist so call sites read as intent rather than as
+  // configuration. Each one is a plan limit the app actually has.
+
+  /// Viewing a video on a non-Premium plan.
+  static Future<bool> forVideoPlayback(BuildContext context) {
+    return show(
+      context,
+      target: UpgradeTarget.premium,
+      feature: 'view a video',
+      reason:
+          'Video playback streams large files, so it is part of '
+          'Premium. Basic includes viewing images and local access '
+          'to your laptop.',
+    );
+  }
+
+  /// Creating a folder on a non-Premium plan.
+  static Future<bool> forFolderCreation(BuildContext context) {
+    return show(
+      context,
+      target: UpgradeTarget.premium,
+      feature: 'create a folder',
+      reason:
+          'Folder creation is part of Premium. Basic includes '
+          'viewing and downloading files.',
+    );
+  }
+
+  /// Remote access on a non-Premium plan.
+  static Future<bool> forRemoteAccess(BuildContext context) {
+    return show(
+      context,
+      target: UpgradeTarget.premium,
+      feature: 'access your laptop remotely',
+      reason:
+          'Remote access is part of Premium. Basic includes local '
+          'access when your phone is on the same network.',
+    );
+  }
+
+  /// Any file operation while the account is Locked.
+  static Future<bool> forLockedAccount(BuildContext context) {
+    return show(
+      context,
+      target: UpgradeTarget.basic,
+      feature: 'use My Cloud',
+      reason:
+          'Basic is a one-time purchase and includes local access, '
+          'image viewing, and daily upload and download allowances.',
+    );
+  }
+}

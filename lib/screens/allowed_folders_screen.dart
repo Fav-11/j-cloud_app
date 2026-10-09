@@ -1,0 +1,360 @@
+import 'package:flutter/material.dart';
+import '../models/api_result.dart';
+import '../services/api_service.dart';
+import '../theme/app_colors.dart';
+import '../theme/app_tokens.dart';
+
+class AllowedFoldersScreen extends StatefulWidget {
+  const AllowedFoldersScreen({super.key});
+
+  @override
+  State<AllowedFoldersScreen> createState() => _AllowedFoldersScreenState();
+}
+
+class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
+  late Future<ApiResult<List<Map<String, dynamic>>>> _foldersFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFolders();
+  }
+
+  void _loadFolders() {
+    setState(() {
+      _foldersFuture = ApiService.fetchAllowedFoldersResult();
+    });
+  }
+
+  void _showAddFolderDialog() {
+    final aliasController = TextEditingController();
+    final pathController = TextEditingController();
+
+    // Captured before the dialog opens, so it is never read off a
+    // context that has been disposed across the await below (D40).
+    final messenger = ScaffoldMessenger.of(context);
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: AppColors.surface,
+          title: const Text(
+            'Add Allowed Folder',
+            style: TextStyle(
+              color: AppColors.textPrimary,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: aliasController,
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Folder name',
+                  hintText: 'e.g. Pictures',
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              TextField(
+                controller: pathController,
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Laptop folder path',
+                  hintText: r'C:\Users\FAV-11\Pictures',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext);
+              },
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.accent,
+                foregroundColor: AppColors.onAccent,
+              ),
+              onPressed: () async {
+                final alias = aliasController.text.trim();
+                final path = pathController.text.trim();
+
+                if (alias.isEmpty || path.isEmpty) {
+                  return;
+                }
+
+                Navigator.pop(dialogContext);
+
+                final success = await ApiService.allowFolder(
+                  folderAlias: alias,
+                  absolutePath: path,
+                );
+
+                if (!mounted) return;
+
+                if (success) {
+                  _loadFolders();
+
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text('Folder added successfully'),
+                    ),
+                  );
+                } else {
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text('Could not add folder. Check the path.'),
+                      backgroundColor: AppColors.danger,
+                    ),
+                  );
+                }
+              },
+              child: const Text('Add'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Shown when the laptop refused or could not be reached.
+  ///
+  /// Previously any failure produced "No allowed folders yet", which
+  /// told the user their configuration was empty when in fact the app
+  /// had no idea. An unreachable laptop and an empty allow-list are
+  /// very different problems with very different fixes.
+  Widget _buildFailure(ApiFailure failure) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.xxl),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              failure.isAuthProblem
+                  ? Icons.lock_outline_rounded
+                  : Icons.cloud_off_rounded,
+              color: AppColors.textTertiary,
+              size: 40,
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              failure.message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            OutlinedButton(
+              onPressed: _loadFolders,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.accent,
+                side: const BorderSide(color: AppColors.accent),
+              ),
+              child: const Text('Try again'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmRemove(Map<String, dynamic> folder) async {
+    final rawId = folder['id'];
+
+    if (rawId == null) return;
+
+    // tryParse, not parse. A non-numeric id from the server used to
+    // throw a FormatException straight out of the button callback,
+    // which surfaced as an unhandled error rather than a message (D29).
+    final folderId = int.tryParse(rawId.toString());
+
+    // Captured before the two awaits below (D40, analyzer 272:30/280:30).
+    final messenger = ScaffoldMessenger.of(context);
+
+    if (folderId == null) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('This folder entry is malformed and cannot be removed.'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: AppColors.surface,
+          title: const Text(
+            'Remove folder?',
+            style: TextStyle(color: AppColors.textPrimary),
+          ),
+          content: Text(
+            'Remove "${folder['alias']}" from My Cloud access?',
+            style: const TextStyle(color: AppColors.textSecondary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, false);
+              },
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.danger,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () {
+                Navigator.pop(dialogContext, true);
+              },
+              child: const Text('Remove'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true) return;
+
+    final success = await ApiService.removeAllowedFolder(folderId);
+
+    if (!mounted) return;
+
+    if (success) {
+      _loadFolders();
+
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Folder removed successfully'),
+        ),
+      );
+    } else {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Could not remove folder.'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+    }
+  }
+
+  Widget _buildFolderTile(Map<String, dynamic> folder) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(
+        Icons.folder_special_outlined,
+        color: AppColors.accent,
+      ),
+      title: Text(
+        folder['alias']?.toString() ?? 'Folder',
+        style: const TextStyle(
+          color: AppColors.textPrimary,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      subtitle: Text(
+        folder['path']?.toString() ?? '',
+        style: const TextStyle(
+          color: AppColors.textSecondary,
+          fontSize: 11,
+        ),
+      ),
+      trailing: IconButton(
+        icon: const Icon(
+          Icons.delete_outline,
+          color: AppColors.danger,
+        ),
+        onPressed: () => _confirmRemove(folder),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      appBar: AppBar(
+        backgroundColor: AppColors.background,
+        elevation: 0,
+        title: const Text('Allowed Folders'),
+      ),
+      floatingActionButton: FloatingActionButton(
+        backgroundColor: AppColors.accent,
+        foregroundColor: AppColors.onAccent,
+        onPressed: _showAddFolderDialog,
+        child: const Icon(Icons.add),
+      ),
+      body: FutureBuilder<ApiResult<List<Map<String, dynamic>>>>(
+        future: _foldersFuture,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(
+              child: CircularProgressIndicator(
+                color: AppColors.accent,
+              ),
+            );
+          }
+
+          final result = snapshot.data;
+
+          if (result == null || result.isFailure) {
+            return _buildFailure(
+              result?.failure ??
+                  const ApiFailure(
+                    kind: FailureKind.unknown,
+                    message: 'Could not load your allowed folders.',
+                  ),
+            );
+          }
+
+          final folders = result.data ?? <Map<String, dynamic>>[];
+
+          if (folders.isEmpty) {
+            return const Center(
+              child: Padding(
+                padding: EdgeInsets.all(AppSpacing.xxl),
+                child: Text(
+                  'No allowed folders yet.\nUse + to share a folder from your laptop.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return RefreshIndicator(
+            onRefresh: () async {
+              _loadFolders();
+            },
+            color: AppColors.accent,
+            child: ListView.separated(
+              padding: const EdgeInsets.all(AppSpacing.xl),
+              itemCount: folders.length,
+              separatorBuilder: (_, __) => const Divider(
+                color: AppColors.divider,
+              ),
+              itemBuilder: (context, index) {
+                return _buildFolderTile(folders[index]);
+              },
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

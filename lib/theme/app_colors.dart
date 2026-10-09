@@ -1,0 +1,78 @@
+import 'package:flutter/material.dart';
+
+/// Single source of truth for every colour in the app.
+///
+/// Nothing outside this file should construct a [Color] literal for a
+/// themed surface, accent or text style. `app_tokens.dart` derives its
+/// glow from [accent] rather than carrying its own copy.
+class AppColors {
+  AppColors._();
+
+  // ---------------------------------------------------------------
+  // SURFACES
+  // ---------------------------------------------------------------
+
+  static const Color background = Color(0xFF0D0E12);
+  static const Color surface = Color(0xFF1A1C23);
+
+  /// Raised surface (cards on top of [surface], icon tiles).
+  static const Color surfaceLight = Color(0xFF252833);
+
+  /// Interactive raised surface (secondary buttons).
+  ///
+  /// Deliberately the same value as [surfaceLight] today. Both names are
+  /// kept because call sites mean different things by them, and merging
+  /// them would lose that intent the moment the two need to diverge.
+  static const Color surfaceHighlight = Color(0xFF252833);
+
+  // ---------------------------------------------------------------
+  // ACCENT
+  // ---------------------------------------------------------------
+
+  static const Color accent = Color(0xFFFFD60A);
+  static const Color accentLight = Color(0xFFFFE45C);
+
+  /// Foreground colour for content sitting ON [accent].
+  ///
+  /// Black, not white. White on 0xFFFFD60A measures roughly 1.7:1, far
+  /// below the WCAG AA floor of 4.5:1 for body text; black measures
+  /// about 12.4:1. `UpgradeDialog` already hardcoded black for exactly
+  /// this reason while `GlowPrimaryButton` read this token and rendered
+  /// white, so the same accent button was legible in one place and not
+  /// the other.
+  static const Color onAccent = Colors.black;
+
+  // ---------------------------------------------------------------
+  // TEXT
+  // ---------------------------------------------------------------
+
+  static const Color textPrimary = Color(0xFFEEEEF0);
+  static const Color textSecondary = Color(0xFFA0A5B5);
+  static const Color textTertiary = Color(0xFF636878);
+
+  // ---------------------------------------------------------------
+  // STATUS
+  // ---------------------------------------------------------------
+
+  static const Color success = Color(0xFF00B894);
+  static const Color danger = Color(0xFFFF7675);
+  static const Color warning = Color(0xFFFFB020);
+
+  // ---------------------------------------------------------------
+  // LINES
+  // ---------------------------------------------------------------
+
+  static const Color divider = Color(0xFF222530);
+
+  // ---------------------------------------------------------------
+  // DERIVED
+  // ---------------------------------------------------------------
+
+  /// A translucent wash of [accent], for glows and highlight fills.
+  ///
+  /// [opacity] is clamped so a caller cannot produce an invalid colour.
+  /// Uses `withValues` rather than the deprecated `withOpacity`, which
+  /// rounded through an 8-bit alpha channel and lost precision.
+  static Color accentGlow(double opacity) =>
+      accent.withValues(alpha: opacity.clamp(0.0, 1.0));
+}
