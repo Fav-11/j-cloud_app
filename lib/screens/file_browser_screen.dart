@@ -60,7 +60,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   // ------------------------------------------------------------
   // The laptop returns one page at a time plus a total, so we can
   // append pages and know when to stop. Page size is fixed here;
-  // the server applies no cap of its own.
+  // the laptop refuses pages larger than 500 (F3 / D02).
 
   static const int _pageSize = 50;
 
@@ -131,6 +131,11 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       _nextOffset = page.items.length;
       _serverPaginated = page.serverPaginated;
     });
+
+    // A search or sort still in place after a reload needs every page.
+    if (!result.isFailure && _needsAllPages) {
+      _loadAllRemaining();
+    }
   }
 
   Future<void> _loadMore() async {
@@ -164,6 +169,52 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       _nextOffset += page.items.length;
       _serverPaginated = page.serverPaginated;
     });
+  }
+
+  // ------------------------------------------------------------
+  // SEARCH AND SORT OVER A PAGED FOLDER (F3 / D02)
+  // ------------------------------------------------------------
+  // Search and sort run on the phone, over what is loaded. With
+  // paging, a search or any sort other than name A-Z would only see
+  // the first pages, so the rest are loaded first, up to a cap.
+  // Name A-Z is the laptop's own order, so it needs no extra loads.
+
+  static const int _maxAutoLoad = 2000;
+
+  bool _loadingAll = false;
+
+  bool get _needsAllPages =>
+      _searchQuery.trim().isNotEmpty ||
+      _sort != _FileSort.name ||
+      !_sortAscending;
+
+  Future<void> _loadAllRemaining() async {
+    if (_loadingAll) return;
+
+    _loadingAll = true;
+
+    try {
+      while (mounted &&
+          _serverPaginated &&
+          _nextOffset < _total &&
+          _loaded.length < _maxAutoLoad) {
+        final before = _nextOffset;
+
+        await _loadMore();
+
+        // No progress: a failure (shown as usual) or a manual Load
+        // more already running. Stop; the next change tries again.
+        if (_nextOffset == before) break;
+      }
+    } finally {
+      _loadingAll = false;
+    }
+  }
+
+  void _afterControlsChanged() {
+    if (_needsAllPages) {
+      _loadAllRemaining();
+    }
   }
 
   @override
@@ -406,7 +457,10 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
               Expanded(
                 child: TextField(
                   controller: _searchController,
-                  onChanged: (v) => setState(() => _searchQuery = v),
+                  onChanged: (v) {
+                    setState(() => _searchQuery = v);
+                    _afterControlsChanged();
+                  },
                   style: const TextStyle(
                     color: AppColors.textPrimary,
                     fontSize: 14,
@@ -458,6 +512,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                       _sortAscending = true;
                     }
                   });
+                  _afterControlsChanged();
                 },
                 itemBuilder: (context) => const [
                   PopupMenuItem(
@@ -493,8 +548,10 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                       : Icons.arrow_downward_rounded,
                   color: AppColors.textSecondary,
                 ),
-                onPressed: () =>
-                    setState(() => _sortAscending = !_sortAscending),
+                onPressed: () {
+                  setState(() => _sortAscending = !_sortAscending);
+                  _afterControlsChanged();
+                },
               ),
 
               // Grid / list toggle
@@ -570,8 +627,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
     if (shown == 0) return const SizedBox.shrink();
 
-    // "Showing X of Y" is only true when the server told us Y. It does
-    // not today, so say what is actually known instead.
+    // "Showing X of Y" is only true when the server told us Y. Since
+    // F3 the laptop does; an older laptop does not, so then say what
+    // is actually known instead.
     final label = _serverPaginated
         ? 'Showing $shown of $_total'
         : (shown == 1 ? '1 item' : '$shown items');
