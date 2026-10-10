@@ -2522,41 +2522,96 @@ class ApiService {
   }
 
   // ============================================================
-  // RECENTS
+  // RECENTS (D14 / F2)
   // ============================================================
   //
-  // SUSPENDED: the home-tab card is being removed for now, so
-  // nothing calls this yet. It is included because the endpoint
-  // will exist on the laptop and this is the half that reads it.
+  // Newest files across ALL allowed folders, sorted by the laptop
+  // (GET /api/v1/files/recent). The laptop walks the folders with
+  // depth, entry and time limits, never follows links, and returns
+  // the browse item shape, so download, preview and the details
+  // sheet work unchanged.
   //
-  // Leave it unused if you prefer — an unused static method is
-  // harmless and will not fail analysis.
+  // A 404 means the laptop is still running a server.py without
+  // the endpoint: fall back to the default folder, newest files
+  // first, so a version mismatch never blanks the card.
 
-  /// Most recent file operations for this account.
-  static Future<List<AppFile>> fetchRecentFiles() async {
+  static Future<ApiResult<List<AppFile>>> fetchRecentFilesResult({
+    int limit = 5,
+  }) async {
     try {
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/files/recent',
+      ).replace(
+        queryParameters: {
+          'limit': limit.toString(),
+        },
+      );
+
       final res = await http
           .get(
-            Uri.parse('$_baseUrl/api/v1/files/recent'),
+            uri,
             headers: _authHeaders(),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 15));
+
+      if (kDebugMode) {
+        print('RECENTS: $uri -> ${res.statusCode}');
+      }
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<List<AppFile>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 404) {
+        final files = (await fetchFilesResult()).orElse(<AppFile>[]);
+
+        final onlyFiles = files.where((f) => !f.isFolder).toList()
+          ..sort(
+            (a, b) => b.modified.compareTo(a.modified),
+          );
+
+        return ApiResult<List<AppFile>>.success(
+          onlyFiles.take(limit).toList(),
+        );
+      }
 
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        final items = data['items'] as List<dynamic>;
+        final decoded = jsonDecode(res.body);
 
-        return items
-            .map((e) => AppFile.fromJson(e as Map<String, dynamic>))
-            .toList();
+        final List list = decoded is Map ? (decoded['items'] ?? []) : decoded;
+
+        return ApiResult<List<AppFile>>.success(
+          list
+              .map((item) => AppFile.fromJson(item as Map<String, dynamic>))
+              .toList(),
+        );
       }
+
+      return ApiResult<List<AppFile>>.failure(
+        _failureFromResponse(res),
+      );
     } catch (e) {
       if (kDebugMode) {
-        print('MY CLOUD: fetchRecentFiles error → $e');
+        print('RECENTS ERROR: $e');
       }
-    }
 
-    return [];
+      return ApiResult<List<AppFile>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Legacy list shape for the Home card. Empty on any failure.
+  static Future<List<AppFile>> fetchRecentFiles({
+    int limit = 5,
+  }) async {
+    final result = await fetchRecentFilesResult(limit: limit);
+
+    return result.orElse(<AppFile>[]);
   }
 
 // ============================================================

@@ -34,7 +34,8 @@ class _HomeTabState extends State<HomeTab> {
   void _refreshData() {
     setState(() {
       _storageFuture = ApiService.fetchStorage();
-      _recentFilesFuture = ApiService.fetchFiles();
+      // D14 / F2: newest files across all allowed folders.
+      _recentFilesFuture = ApiService.fetchRecentFiles();
       _sysInfoFuture = ApiService.fetchSystemInfoResult();
     });
   }
@@ -501,7 +502,7 @@ class _HomeTabState extends State<HomeTab> {
                         ),
                         child: Center(
                           child: Text(
-                            'No files found',
+                            'No recent files',
                             style: TextStyle(
                               color: AppColors.textSecondary,
                             ),
@@ -513,11 +514,10 @@ class _HomeTabState extends State<HomeTab> {
                     // -------------------------------------------------
                     // RECENTS, BY MODIFIED TIME
                     //
-                    // The server returns files sorted by name, so taking
-                    // the first five is NOT "recent". Sort by modified
-                    // time descending (newest first) before capping.
-                    // Entirely client-side: the server already sends
-                    // modified_time for every entry.
+                    // D14 / F2: the laptop already returns the newest
+                    // files across all allowed folders, newest first.
+                    // The sort and cap below are kept as a harmless
+                    // safety net (and cover the older-server fallback).
                     // -------------------------------------------------
 
                     final sorted = List<AppFile>.from(items)
