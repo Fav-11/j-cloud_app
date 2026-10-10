@@ -618,7 +618,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       upgrade: () => UpgradeDialog.show(
         context,
         target: UpgradeTarget.premium,
-        feature: 'viewing videos',
+        // F4: the dialog reads "You tried to <feature>."
+        feature: 'view a video',
         reason: 'Video playback streams large files, so it is '
             'part of Premium. Basic includes images, PDFs and '
             'text files.',

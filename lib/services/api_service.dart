@@ -2518,7 +2518,9 @@ class ApiService {
 
     return lower.contains('premium subscription is required') ||
         lower.contains('requires premium') ||
-        lower.contains('an active subscription is required');
+        lower.contains('an active subscription is required') ||
+        // F4: the laptop's "no active plan" refusal on file routes.
+        lower.contains('an active basic or premium subscription');
   }
 
   // ============================================================

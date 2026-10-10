@@ -12,6 +12,7 @@ import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/file_list_item.dart';
+import '../widgets/upgrade_dialog.dart';
 import 'file_details_sheet.dart';
 
 class FileBrowserScreen extends StatefulWidget {
@@ -422,12 +423,21 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                 if (result.success) {
                   _loadFiles();
                 } else if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(result.message),
-                      backgroundColor: AppColors.danger,
-                    ),
+                  // F4: a plan limit opens the upgrade prompt.
+                  final handled = await UpgradeDialog.showIfPlanLimit(
+                    context,
+                    statusCode: result.statusCode,
+                    message: result.message,
                   );
+
+                  if (!handled && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(result.message),
+                        backgroundColor: AppColors.danger,
+                      ),
+                    );
+                  }
                 }
               },
               child: const Text('Create'),
@@ -718,6 +728,22 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                 fontSize: 13,
               ),
             ),
+            // F4: a plan limit offers the upgrade prompt.
+            if (_isPlanRefusal(failure)) ...[
+              const SizedBox(height: AppSpacing.lg),
+              ElevatedButton(
+                onPressed: () => UpgradeDialog.showIfPlanLimit(
+                  context,
+                  statusCode: failure.isPlanLimit ? 402 : failure.statusCode,
+                  message: failure.message,
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.accent,
+                  foregroundColor: Colors.black,
+                ),
+                child: const Text('See plans'),
+              ),
+            ],
             if (failure.isTransient) ...[
               const SizedBox(height: AppSpacing.lg),
               OutlinedButton(
@@ -733,6 +759,17 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         ),
       ),
     );
+  }
+
+  /// True when the listing was refused because of the plan (F4).
+  /// The laptop sends some plan limits as 403 with a message.
+  bool _isPlanRefusal(ApiFailure failure) {
+    if (failure.isPlanLimit) return true;
+
+    final status = failure.statusCode;
+
+    return status != null &&
+        ApiService.isPlanLimitResponse(status, failure.message);
   }
 
   /// Shared open behaviour: folder navigates, file opens details.

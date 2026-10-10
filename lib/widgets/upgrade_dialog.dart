@@ -25,6 +25,7 @@
 import 'package:flutter/material.dart';
 
 import '../screens/subscription_screen.dart';
+import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 
@@ -205,5 +206,49 @@ class UpgradeDialog {
           'Basic is a one-time purchase and includes local access, '
           'image viewing, and daily upload and download allowances.',
     );
+  }
+
+  // ------------------------------------------------------------
+  // FROM A REFUSED REQUEST (F4)
+  // ------------------------------------------------------------
+
+  /// Opens the right upgrade prompt when a refused request was a
+  /// plan limit, and returns true. Returns false and shows nothing
+  /// when it was not, so the caller shows its usual error.
+  ///
+  /// The laptop's message picks the prompt: folder creation, remote
+  /// access and video have their own; anything else that names
+  /// Premium gets a Premium prompt; the rest means the account has
+  /// no active plan.
+  static Future<bool> showIfPlanLimit(
+    BuildContext context, {
+    required int? statusCode,
+    required String message,
+  }) async {
+    if (statusCode == null ||
+        !ApiService.isPlanLimitResponse(statusCode, message)) {
+      return false;
+    }
+
+    final lower = message.toLowerCase();
+
+    if (lower.contains('create folders')) {
+      await forFolderCreation(context);
+    } else if (lower.contains('remote access')) {
+      await forRemoteAccess(context);
+    } else if (lower.contains('video')) {
+      await forVideoPlayback(context);
+    } else if (lower.contains('premium') && !lower.contains('basic or premium')) {
+      await show(
+        context,
+        target: UpgradeTarget.premium,
+        feature: 'do that',
+        reason: message,
+      );
+    } else {
+      await forLockedAccount(context);
+    }
+
+    return true;
   }
 }

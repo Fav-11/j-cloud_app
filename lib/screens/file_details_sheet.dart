@@ -9,6 +9,7 @@ import 'file_viewer_screen.dart';
 import 'save_to_onedrive.dart';
 import 'save_to_google_drive.dart';
 import 'send_to_another_app.dart';
+import '../widgets/upgrade_dialog.dart';
 
 void showFileDetailsSheet(
   BuildContext context,
@@ -299,11 +300,21 @@ void _showRenameDialog(
             if (result.success) {
               onChanged?.call();
             } else {
-              messenger.showSnackBar(
-                SnackBar(
-                    content: Text(result.message),
-                    backgroundColor: AppColors.danger),
-              );
+              // F4: a plan limit opens the upgrade prompt.
+              final handled = parentContext.mounted &&
+                  await UpgradeDialog.showIfPlanLimit(
+                    parentContext,
+                    statusCode: result.statusCode,
+                    message: result.message,
+                  );
+
+              if (!handled) {
+                messenger.showSnackBar(
+                  SnackBar(
+                      content: Text(result.message),
+                      backgroundColor: AppColors.danger),
+                );
+              }
             }
           },
           child: const Text('Rename'),
@@ -343,11 +354,21 @@ void _confirmDelete(
             if (result.success) {
               onChanged?.call();
             } else {
-              messenger.showSnackBar(
-                SnackBar(
-                    content: Text(result.message),
-                    backgroundColor: AppColors.danger),
-              );
+              // F4: a plan limit opens the upgrade prompt.
+              final handled = parentContext.mounted &&
+                  await UpgradeDialog.showIfPlanLimit(
+                    parentContext,
+                    statusCode: result.statusCode,
+                    message: result.message,
+                  );
+
+              if (!handled) {
+                messenger.showSnackBar(
+                  SnackBar(
+                      content: Text(result.message),
+                      backgroundColor: AppColors.danger),
+                );
+              }
             }
           },
           child:
