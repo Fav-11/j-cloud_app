@@ -50,6 +50,8 @@ dependencies:
   google_sign_in: ^7.2.0
   # F10: OneDrive sign-in (Microsoft's own sign-in library).
   msal_auth: ^3.5.3
+  lucide_icons_flutter: ^3.1.24
+  flutter_svg: ^2.3.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
