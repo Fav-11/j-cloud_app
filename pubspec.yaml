@@ -32,6 +32,8 @@ dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.0    
+  # S9: SHA-256 for laptop pairing and the certificate pin.
+  crypto: ^3.0.3
   
     
 

@@ -5,11 +5,14 @@ import 'dart:async';
 import '../models/api_result.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
+import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/app_file.dart';
 import '../utils/app_log.dart';
+import 'laptop_trust.dart';
 
 /// Result of asking the laptop to reactivate itself.
 class LaptopReactivateResult {
@@ -354,6 +357,20 @@ class ApiService {
 
     _remoteAddress = prefs.getString('remote_address');
 
+    // S9: Wi-Fi uses https://<ip>:8443 and the paired laptop's pin.
+    // An old http://...:8000 address, or any address without a pin,
+    // is dropped; pairing finds the laptop again.
+    await LaptopTrust.load();
+
+    final savedLocal = _localAddress;
+
+    if (savedLocal != null &&
+        (!LaptopTrust.hasPin || !savedLocal.startsWith('https://'))) {
+      _localAddress = null;
+
+      await prefs.remove(_savedLocalAddressKey);
+    }
+
     AppLog.d(
       'ApiService',
       'Online token exists: ${_onlineToken != null}',
@@ -480,6 +497,14 @@ class ApiService {
   static Future<String?> discoverLaptop() async {
     AppLog.d('ApiService', 'Scanning local network…');
 
+    // S9: without a paired laptop's pin no Wi-Fi laptop can be
+    // trusted, so do not scan; pairing finds the laptop itself.
+    if (!LaptopTrust.hasPin) {
+      AppLog.d('ApiService', 'No paired laptop yet; skipping Wi-Fi scan.');
+
+      return null;
+    }
+
     try {
       final localAddress = await _getLocalIpAddress();
 
@@ -570,7 +595,8 @@ class ApiService {
   static Future<String?> _checkLaptop(
     String ip,
   ) async {
-    final base = 'http://$ip:8000';
+    // S9: HTTPS only; LaptopTrust accepts only the paired laptop.
+    final base = 'https://$ip:${LaptopTrust.lanPort}';
 
     try {
       AppLog.d('ApiService', 'Checking $ip');
@@ -593,24 +619,8 @@ class ApiService {
         return base;
       }
 
-      // An older server.py has no health address (404). Fall back
-      // to the previous check so discovery keeps working until the
-      // laptop is updated.
-      if (response.statusCode == 404) {
-        final legacy = await http
-            .get(
-              Uri.parse('$base/api/v1/system/info'),
-            )
-            .timeout(
-              const Duration(seconds: 2),
-            );
-
-        if (legacy.statusCode == 200 || legacy.statusCode == 401) {
-          AppLog.i('ApiService', 'Found older server -> $base');
-
-          return base;
-        }
-      }
+      // S9: no fallback for an older server.py. It has no HTTPS port,
+      // so it never answers here; the user is asked to update it.
     } catch (_) {
       // Ignore devices that don't respond.
     }
@@ -2330,6 +2340,27 @@ class ApiService {
   /// Headers to send with [previewUrl].
   static Map<String, String> get previewHeaders => _mediaHeaders();
 
+  /// S9: the address video_player should open. On Wi-Fi the laptop's
+  /// certificate is checked by this app, which the phone's media
+  /// player cannot do, so the video goes through LanVideoRelay
+  /// (127.0.0.1 only). Over the tunnel the normal address is used.
+  /// Pass the result to releaseVideoUrl() when the player closes.
+  static Future<String> videoUrl(String filePath) async {
+    final direct = previewUrl(filePath);
+
+    final uri = Uri.parse(direct);
+
+    if (uri.scheme == 'https' && uri.port == LaptopTrust.lanPort) {
+      return (await LanVideoRelay.open(uri)).toString();
+    }
+
+    return direct;
+  }
+
+  static void releaseVideoUrl(String url) {
+    LanVideoRelay.close(url);
+  }
+
   /// Ask the laptop whether a preview is available, WITHOUT
   /// transferring the file.
   ///
@@ -3404,52 +3435,422 @@ class ApiService {
     return 'Pairing failed (error ${res.statusCode}). Please try again.';
   }
 
+  /// The old plain-HTTP pairing. Refused since S9 (owner decision,
+  /// 10 Oct): the online sign-in must never travel unencrypted. Use
+  /// startSecurePairing() and finishSecurePairing().
   static Future<bool> pairLaptop(
     String pairingCode, {
     bool reactivate = false,
   }) async {
-    lastPairError = null;
+    lastPairError = 'Pairing now uses a check code. Open Pair Your Laptop '
+        'and tap Start pairing.';
     lastPairNeedsReactivation = false;
 
-    if (_onlineToken == null || _onlineToken!.isEmpty) {
+    return false;
+  }
+
+  // ------------------------------------------------------------
+  // S9: CHECK-CODE PAIRING
+  // ------------------------------------------------------------
+  //
+  // 1. Find the laptop on Wi-Fi at https://<ip>:8443 (its health
+  //    reply lists "lan_tls"). Any certificate is accepted at this
+  //    point, but each one seen is recorded and nothing secret is
+  //    sent.
+  // 2. pair/start -> session, the laptop's certificate fingerprint and
+  //    a commitment to the laptop's random value. The fingerprint must
+  //    equal the one certificate this phone actually saw.
+  // 3. pair/reveal with this phone's random value -> the laptop's
+  //    value, checked against the commitment. Both sides now work out
+  //    the same 6-digit code; the laptop shows its copy.
+  // 4. The user types the laptop's code. Only if it equals this
+  //    phone's copy is the online sign-in sent (pair), over a
+  //    connection that accepts only that fingerprint. The fingerprint
+  //    is saved only after the laptop accepts.
+  //
+  // A laptop without "lan_tls" is refused (owner decision, 10 Oct):
+  // there is no fallback to the old plain-HTTP pairing.
+
+  static const String _pairCommitLabel = 'j-cloud-pair-commit-v1';
+  static const String _pairCodeLabel = 'j-cloud-pair-code-v1';
+
+  static String? _pairBase;
+  static String? _pairSessionId;
+  static String? _pairFingerprint;
+  static String? _pairExpectedCode;
+  static int _pairMismatches = 0;
+
+  /// True after a failure that needs a fresh start (session ended,
+  /// laptop locked, identity check failed).
+  static bool lastPairNeedsRestart = false;
+
+  /// True while a check code is showing on the laptop.
+  static bool get securePairingInProgress => _pairSessionId != null;
+
+  static void cancelSecurePairing() {
+    _pairBase = null;
+    _pairSessionId = null;
+    _pairFingerprint = null;
+    _pairExpectedCode = null;
+    _pairMismatches = 0;
+  }
+
+  static String? _pairErrorCode(http.Response res) {
+    try {
+      final body = jsonDecode(res.body);
+
+      if (body is Map && body['code'] is String) {
+        return body['code'] as String;
+      }
+    } catch (_) {
+      // Fall through to the header.
+    }
+
+    return res.headers['x-jcloud-error'];
+  }
+
+  static bool _healthHasLanTls(String body) {
+    try {
+      final data = jsonDecode(body);
+
+      if (data is! Map || data['service'] != 'j-cloud-laptop') return false;
+
+      final features = data['features'];
+
+      return features is List && features.contains('lan_tls');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<String?> _probeSecureLaptop(
+    http.Client client,
+    String base,
+  ) async {
+    try {
+      final res = await client
+          .get(Uri.parse('$base/api/v1/health'))
+          .timeout(const Duration(seconds: 3));
+
+      if (res.statusCode == 200 && _healthHasLanTls(res.body)) return base;
+    } catch (_) {
+      // Not a J-Cloud laptop with secure pairing.
+    }
+
+    return null;
+  }
+
+  static Future<String?> _findSecureLaptop(http.Client client) async {
+    final saved = _localAddress;
+
+    if (saved != null && saved.startsWith('https://')) {
+      final found = await _probeSecureLaptop(client, saved);
+
+      if (found != null) return found;
+    }
+
+    final phoneIp = await _getLocalIpAddress();
+
+    if (phoneIp == null) return null;
+
+    final parts = phoneIp.split('.');
+
+    if (parts.length != 4) return null;
+
+    final subnet = '${parts[0]}.${parts[1]}.${parts[2]}';
+
+    // Same hosts as discoverLaptop().
+    for (int start = 200; start <= 220; start += 20) {
+      final end = (start + 19).clamp(1, 254);
+
+      final futures = <Future<String?>>[];
+
+      for (int host = start; host <= end; host++) {
+        futures.add(
+          _probeSecureLaptop(
+            client,
+            'https://$subnet.$host:${LaptopTrust.lanPort}',
+          ),
+        );
+      }
+
+      final results = await Future.wait(futures);
+
+      for (final result in results) {
+        if (result != null) return result;
+      }
+    }
+
+    return null;
+  }
+
+  static bool _onlySeen(
+    Map<String, Set<String>> seen,
+    String host,
+    String fingerprint,
+  ) {
+    final certs = seen[host];
+
+    return certs != null && certs.length == 1 && certs.first == fingerprint;
+  }
+
+  static const String _pairIdentityError =
+      "This laptop's identity could not be confirmed, so pairing was "
+      'stopped. Make sure you are on your own Wi-Fi, then try again.';
+
+  static const String _pairUnreachableError =
+      'Could not reach your laptop. Make sure My Cloud Server is running, '
+      'then try again.';
+
+  /// Steps 1-3. True when the laptop is showing a check code.
+  static Future<bool> startSecurePairing() async {
+    lastPairError = null;
+    lastPairNeedsReactivation = false;
+    lastPairNeedsRestart = false;
+
+    cancelSecurePairing();
+
+    if (!hasOnlineToken) {
       lastPairError = 'You are not signed in. Sign in, then pair again.';
 
       return false;
     }
 
+    final seen = <String, Set<String>>{};
+
+    final client = IOClient(LaptopTrust.clientRecordingInto(seen));
+
     try {
-      final res = await http.post(
-        Uri.parse(
-          '$_baseUrl/api/v1/system/pair',
-        ),
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({
-          'pairing_code': pairingCode.trim(),
-          'user_token': _onlineToken,
-          'reactivate': reactivate,
-        }),
-      );
+      final base = await _findSecureLaptop(client);
 
+      if (base == null) {
+        lastPairError = 'Could not find your laptop. Make sure My Cloud '
+            'Server is running and up to date, and that this phone is on '
+            'the same Wi-Fi network.';
+
+        return false;
+      }
+
+      final host = Uri.parse(base).host;
+
+      final startRes = await client
+          .post(
+            Uri.parse('$base/api/v1/system/pair/start'),
+            headers: {'Content-Type': 'application/json'},
+            body: '{}',
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (startRes.statusCode != 200) {
+        lastPairError = _pairErrorMessage(startRes);
+
+        return false;
+      }
+
+      final start = jsonDecode(startRes.body);
+
+      final sessionId = start is Map ? start['session_id'] : null;
+      final certSha = start is Map ? start['cert_sha256'] : null;
+      final commitment = start is Map ? start['commitment'] : null;
+
+      if (sessionId is! String ||
+          certSha is! String ||
+          commitment is! String ||
+          !LaptopTrust.isHex(certSha, 32) ||
+          !LaptopTrust.isHex(commitment, 32)) {
+        lastPairError = 'Your laptop sent an unexpected reply. Update My '
+            'Cloud Server, then try again.';
+
+        return false;
+      }
+
+      final fingerprint = certSha.toLowerCase();
+
+      if (!_onlySeen(seen, host, fingerprint)) {
+        lastPairError = _pairIdentityError;
+
+        return false;
+      }
+
+      final phoneNonce = LaptopTrust.randomBytes(32);
+
+      final revealRes = await client
+          .post(
+            Uri.parse('$base/api/v1/system/pair/reveal'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'session_id': sessionId,
+              'phone_nonce': LaptopTrust.bytesToHex(phoneNonce),
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (revealRes.statusCode != 200) {
+        lastPairError = _pairErrorMessage(revealRes);
+
+        return false;
+      }
+
+      final reveal = jsonDecode(revealRes.body);
+
+      final laptopNonceHex = reveal is Map ? reveal['laptop_nonce'] : null;
+
+      if (laptopNonceHex is! String || !LaptopTrust.isHex(laptopNonceHex, 32)) {
+        lastPairError = _pairIdentityError;
+
+        return false;
+      }
+
+      final fpBytes = LaptopTrust.hexToBytes(fingerprint);
+      final laptopNonce = LaptopTrust.hexToBytes(laptopNonceHex);
+
+      final expectedCommitment = sha256.convert(<int>[
+        ...utf8.encode(_pairCommitLabel),
+        ...fpBytes,
+        ...laptopNonce,
+      ]).toString();
+
+      // The laptop's value must be the one it committed to before it
+      // saw ours, and the certificate must not have changed.
+      if (expectedCommitment != commitment.toLowerCase() ||
+          !_onlySeen(seen, host, fingerprint)) {
+        lastPairError = _pairIdentityError;
+
+        return false;
+      }
+
+      final digest = sha256.convert(<int>[
+        ...utf8.encode(_pairCodeLabel),
+        ...fpBytes,
+        ...laptopNonce,
+        ...phoneNonce,
+      ]).bytes;
+
+      final value = ((digest[0] << 24) |
+              (digest[1] << 16) |
+              (digest[2] << 8) |
+              digest[3]) %
+          1000000;
+
+      _pairBase = base;
+      _pairSessionId = sessionId;
+      _pairFingerprint = fingerprint;
+      _pairExpectedCode = value.toString().padLeft(6, '0');
+
+      return true;
+    } catch (e) {
+      lastPairError = _pairUnreachableError;
+
+      AppLog.e('ApiService', 'Secure pairing start failed', error: e);
+
+      return false;
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Step 4. [typedCode] is the code the user read on the laptop.
+  static Future<bool> finishSecurePairing(
+    String typedCode, {
+    bool reactivate = false,
+  }) async {
+    lastPairError = null;
+    lastPairNeedsReactivation = false;
+    lastPairNeedsRestart = false;
+
+    final base = _pairBase;
+    final sessionId = _pairSessionId;
+    final fingerprint = _pairFingerprint;
+    final expected = _pairExpectedCode;
+
+    if (base == null ||
+        sessionId == null ||
+        fingerprint == null ||
+        expected == null) {
+      lastPairError = 'Start pairing again.';
+      lastPairNeedsRestart = true;
+
+      return false;
+    }
+
+    if (!hasOnlineToken) {
+      lastPairError = 'You are not signed in. Sign in, then pair again.';
+
+      return false;
+    }
+
+    final code = typedCode.trim();
+
+    // Checked on this phone: a code that does not match never leaves
+    // it, and neither does the sign-in.
+    if (code != expected) {
+      _pairMismatches++;
+
+      if (_pairMismatches >= 3) {
+        cancelSecurePairing();
+
+        lastPairNeedsRestart = true;
+        lastPairError = 'The code still does not match, so pairing was '
+            'stopped. If your laptop really shows a different code, '
+            'someone may be interfering with this Wi-Fi network. Do not '
+            'pair here.';
+      } else {
+        lastPairError = 'That code does not match. Check the code on your '
+            'laptop and type it again.';
+      }
+
+      return false;
+    }
+
+    final client = IOClient(LaptopTrust.clientPinnedTo(fingerprint));
+
+    try {
+      final res = await client
+          .post(
+            Uri.parse('$base/api/v1/system/pair'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'session_id': sessionId,
+              'pairing_code': code,
+              'user_token': _onlineToken,
+              'reactivate': reactivate,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      // The reply carries the session, so only the status is logged.
       if (kDebugMode) {
-        print(
-          'PAIR STATUS: ${res.statusCode}',
-        );
-
-        print(
-          'PAIR RESPONSE: ${res.body}',
-        );
+        print('PAIR STATUS: ${res.statusCode}');
       }
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
 
-        final localToken = data['local_token'];
+        final localToken = data is Map ? data['local_token'] : null;
+        final echoed = data is Map ? data['cert_sha256'] : null;
 
         if (localToken == null || localToken.toString().isEmpty) {
+          cancelSecurePairing();
+          lastPairNeedsRestart = true;
           lastPairError =
               'The laptop did not return a session. Please try again.';
+
+          return false;
+        }
+
+        if (echoed is String && echoed.toLowerCase() != fingerprint) {
+          cancelSecurePairing();
+          lastPairNeedsRestart = true;
+          lastPairError = _pairIdentityError;
+
+          return false;
+        }
+
+        if (!await LaptopTrust.savePin(fingerprint)) {
+          cancelSecurePairing();
+          lastPairNeedsRestart = true;
+          lastPairError = "This phone could not save the laptop's "
+              'identity. Please try again.';
 
           return false;
         }
@@ -3458,27 +3859,41 @@ class ApiService {
 
         await _writeSecure(_secureLocalToken, _localToken!);
 
+        _localAddress = base;
+
+        await _saveLocalAddress(base);
+
+        _baseUrl = base;
+        _connectionMode = 'local';
+
+        cancelSecurePairing();
+
         return true;
       }
 
       lastPairError = _pairErrorMessage(res);
 
-      // D60: ask only once. If a confirmed reactivation still ends in
-      // 409, show the message instead of asking again.
+      // D60: ask only once; the same session and code stay valid.
       lastPairNeedsReactivation = res.statusCode == 409 && !reactivate;
 
-      return false;
-    } catch (e) {
-      lastPairError = 'Could not reach your laptop. Make sure the My Cloud '
-          'Server is running, then try again.';
+      final errorCode = _pairErrorCode(res);
 
-      if (kDebugMode) {
-        print(
-          'ApiService: Pair laptop error -> $e',
-        );
+      if (res.statusCode == 400 ||
+          errorCode == 'pairing_session_ended' ||
+          errorCode == 'pairing_locked') {
+        cancelSecurePairing();
+        lastPairNeedsRestart = true;
       }
 
       return false;
+    } catch (e) {
+      lastPairError = _pairUnreachableError;
+
+      AppLog.e('ApiService', 'Secure pairing failed', error: e);
+
+      return false;
+    } finally {
+      client.close();
     }
   }
 

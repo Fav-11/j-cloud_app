@@ -53,6 +53,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
 
   // Video state. Null for every non-video file.
   VideoPlayerController? _video;
+  // S9: the address the player opened, released on close.
+  String? _videoUrl;
   bool _videoReady = false;
 
   // Text state. Null for every non-text file.
@@ -92,6 +94,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     // keeps a platform texture alive and, on some Android devices,
     // holds an audio focus session open after leaving the screen.
     _video?.dispose();
+
+    if (_videoUrl != null) ApiService.releaseVideoUrl(_videoUrl!);
 
     // The PDF was only fetched to be shown; never leave it on the
     // phone after the screen closes.
@@ -209,7 +213,10 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   }
 
   Future<void> _startVideo() async {
-    final url = ApiService.previewUrl(widget.file.path);
+    // S9: on Wi-Fi this is a 127.0.0.1 pass-through address.
+    final url = await ApiService.videoUrl(widget.file.path);
+
+    _videoUrl = url;
 
     final controller = VideoPlayerController.networkUrl(
       Uri.parse(url),

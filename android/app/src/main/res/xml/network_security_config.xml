@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- S9: no plain HTTP, except to this phone itself (127.0.0.1), which
+     the video pass-through needs. The laptop is reached over HTTPS on
+     port 8443 and checked by the app against the paired fingerprint. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

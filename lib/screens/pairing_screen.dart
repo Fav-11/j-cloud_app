@@ -1,4 +1,8 @@
 // lib/screens/pairing_screen.dart
+//
+// S9: check-code pairing. The user taps Start pairing; the laptop
+// shows a 6-digit code; the user types it here. The phone works out
+// the same code itself and sends the sign-in only if they match.
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
@@ -25,51 +29,63 @@ class PairDeviceScreen extends StatefulWidget {
 class _PairDeviceScreenState extends State<PairDeviceScreen> {
   final _codeController = TextEditingController();
 
-  bool _isPairing = false;
+  bool _isBusy = false;
   bool _paired = false;
+
+  // True while a check code is showing on the laptop.
+  bool _codeShowing = false;
+
   String? _error;
 
+  @override
+  void initState() {
+    super.initState();
+
+    // A session left from an earlier visit to this screen is dropped:
+    // the user starts with a fresh code.
+    ApiService.cancelSecurePairing();
+  }
+
+  // Steps 1-3: find the laptop and make it show a check code.
+  Future<void> _startPairing() async {
+    setState(() {
+      _isBusy = true;
+      _error = null;
+    });
+
+    final started = await ApiService.startSecurePairing();
+
+    if (!mounted) return;
+
+    setState(() {
+      _isBusy = false;
+      _codeShowing = started;
+      _codeController.clear();
+
+      if (!started) {
+        _error = ApiService.lastPairError ??
+            'Pairing could not start. Please try again.';
+      }
+    });
+  }
+
+  // Step 4: compare the typed code, then pair.
   Future<void> _pairLaptop() async {
     final code = _codeController.text.trim();
 
     if (code.length != 6) {
       setState(() {
-        _error = 'Enter the 6-digit pairing code.';
+        _error = 'Enter the 6-digit code shown on your laptop.';
       });
       return;
     }
 
     setState(() {
-      _isPairing = true;
+      _isBusy = true;
       _error = null;
     });
 
-    // ------------------------------------------------------------
-    // Find the laptop BEFORE pairing.
-    //
-    // pairLaptop() posts to ApiService._baseUrl, which defaults to
-    // http://127.0.0.1:8000 - the phone itself. Only
-    // resolveActiveUrl() replaces it with the laptop's real address
-    // (saved address, LAN discovery, then remote tunnel). Without this
-    // step the request is refused, because nothing is listening on the
-    // phone's own loopback.
-    // ------------------------------------------------------------
-
-    final resolved = await ApiService.resolveActiveUrl();
-
-    if (!mounted) return;
-
-    if (!resolved) {
-      setState(() {
-        _isPairing = false;
-        _error = 'Could not find your laptop. Make sure the My Cloud '
-            'Server is running and this phone is on the same Wi-Fi '
-            'network.';
-      });
-      return;
-    }
-
-    var success = await ApiService.pairLaptop(code);
+    var success = await ApiService.finishSecurePairing(code);
 
     if (!mounted) return;
 
@@ -81,15 +97,18 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
       if (!mounted) return;
 
       if (!confirmed) {
+        ApiService.cancelSecurePairing();
+
         setState(() {
-          _isPairing = false;
+          _isBusy = false;
+          _codeShowing = false;
           _error = 'Pairing cancelled. This laptop is still removed '
               'from your account.';
         });
         return;
       }
 
-      success = await ApiService.pairLaptop(code, reactivate: true);
+      success = await ApiService.finishSecurePairing(code, reactivate: true);
 
       if (!mounted) return;
     }
@@ -109,8 +128,14 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
       );
     } else {
       setState(() {
-        _isPairing = false;
-        // D54: show the laptop's real reason when it gave one.
+        _isBusy = false;
+
+        if (ApiService.lastPairNeedsRestart) {
+          _codeShowing = false;
+          _codeController.clear();
+        }
+
+        // D54: show the real reason when there is one.
         _error = ApiService.lastPairError ??
             'Pairing failed. Check the code and try again.';
       });
@@ -143,6 +168,17 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
     return answer == true;
   }
 
+  // Throw away the code on the laptop and get a new one.
+  void _startAgain() {
+    ApiService.cancelSecurePairing();
+
+    setState(() {
+      _codeShowing = false;
+      _error = null;
+      _codeController.clear();
+    });
+  }
+
   // Leave without pairing. If this screen was opened on top of the
   // app, go back to it; if it is the only screen (opened by a laptop
   // refusal), open the app with the pair prompt still showing, so the
@@ -167,6 +203,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
   void dispose() {
     if (!_paired) {
       PairDeviceScreen.dismissed = true;
+      ApiService.cancelSecurePairing();
     }
     _codeController.dispose();
     super.dispose();
@@ -207,25 +244,31 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                 ),
               ],
               const SizedBox(height: 12),
-              const Text(
-                'Enter the 6-digit pairing code shown on your My Cloud Server.',
+              Text(
+                _codeShowing
+                    ? 'A 6-digit check code is now showing on your laptop. '
+                        'Type it here.'
+                    : 'Make sure My Cloud Server is running on your laptop '
+                        'and this phone is on the same Wi-Fi, then tap '
+                        'Start pairing.',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 32),
-              TextField(
-                controller: _codeController,
-                keyboardType: TextInputType.number,
-                maxLength: 6,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 28,
-                  letterSpacing: 8,
+              if (_codeShowing)
+                TextField(
+                  controller: _codeController,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 28,
+                    letterSpacing: 8,
+                  ),
+                  decoration: const InputDecoration(
+                    hintText: '000000',
+                    counterText: '',
+                  ),
                 ),
-                decoration: const InputDecoration(
-                  hintText: '000000',
-                  counterText: '',
-                ),
-              ),
               if (_error != null) ...[
                 const SizedBox(height: 12),
                 Text(
@@ -241,15 +284,24 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton(
-                  onPressed: _isPairing ? null : _pairLaptop,
-                  child: _isPairing
+                  onPressed: _isBusy
+                      ? null
+                      : (_codeShowing ? _pairLaptop : _startPairing),
+                  child: _isBusy
                       ? const CircularProgressIndicator()
-                      : const Text('PAIR LAPTOP'),
+                      : Text(_codeShowing ? 'PAIR LAPTOP' : 'START PAIRING'),
                 ),
               ),
+              if (_codeShowing) ...[
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: _isBusy ? null : _startAgain,
+                  child: const Text('Start again'),
+                ),
+              ],
               const SizedBox(height: 12),
               TextButton(
-                onPressed: _isPairing ? null : _notNow,
+                onPressed: _isBusy ? null : _notNow,
                 child: const Text('Not now'),
               ),
             ],

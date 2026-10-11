@@ -1,4 +1,6 @@
 // lib/main.dart
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'screens/login_screen.dart';
 import 'screens/pairing_screen.dart';
@@ -6,6 +8,7 @@ import 'services/api_service.dart';
 import 'theme/app_colors.dart';
 import 'screens/connection_screen.dart';
 import 'services/connectivity_service.dart';
+import 'services/laptop_trust.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -19,6 +22,11 @@ bool _pairingScreenOpen = false;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // S9: on Wi-Fi accept only the paired laptop's own certificate.
+  // Must be set before ApiService.init() makes any request; init()
+  // loads the saved pin.
+  HttpOverrides.global = LaptopHttpOverrides();
 
   await ApiService.init();
 
