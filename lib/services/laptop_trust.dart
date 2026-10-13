@@ -8,10 +8,11 @@
 // once check-code pairing has proved it belongs to the laptop the
 // user is looking at. After that:
 //
-//  * A certificate that fails the normal check is accepted ONLY on
-//    port 8443 and ONLY if its fingerprint equals the pin.
-//  * Every other certificate (online service, tunnel) is checked the
-//    normal way, unchanged.
+//  * Port 8443 trusts no certificate authority at all (S9 follow-up).
+//    Every certificate there, even one the phone would normally
+//    trust, is accepted ONLY if its fingerprint equals the pin.
+//  * Every other address (online service, tunnel, payments) is
+//    connected and checked the normal way, unchanged.
 //  * A laptop whose certificate changes is refused until the phone
 //    pairs again.
 //
@@ -126,6 +127,51 @@ class LaptopTrust {
     return fingerprint(cert.der) == saved;
   }
 
+  /// Trusts no certificate authority, so every certificate on port
+  /// 8443 reaches the app's own check.
+  static final SecurityContext _laptopContext =
+      SecurityContext(withTrustedRoots: false);
+
+  /// Makes [client] connect to port 8443 with [_laptopContext] and
+  /// accept a certificate there only if [accept] says so. Before this,
+  /// the app's check ran only for certificates the phone did not
+  /// already trust. Every other address connects as HttpClient
+  /// normally would, using [normalContext] (null = the system's).
+  static void useOwnCheck(
+    HttpClient client,
+    bool Function(X509Certificate cert, String host) accept, {
+    SecurityContext? normalContext,
+  }) {
+    client.connectionFactory = (Uri url, String? proxyHost, int? proxyPort) {
+      final secure = url.scheme == 'https';
+
+      if (secure && url.port == lanPort) {
+        // The laptop is on this Wi-Fi: always direct, never a proxy.
+        return SecureSocket.startConnect(
+          url.host,
+          url.port,
+          context: _laptopContext,
+          onBadCertificate: (X509Certificate cert) => accept(cert, url.host),
+        );
+      }
+
+      if (proxyHost != null && proxyPort != null) {
+        // HttpClient sets up the proxy tunnel itself on this socket.
+        return Socket.startConnect(proxyHost, proxyPort);
+      }
+
+      if (secure) {
+        return SecureSocket.startConnect(
+          url.host,
+          url.port,
+          context: normalContext,
+        );
+      }
+
+      return Socket.startConnect(url.host, url.port);
+    };
+  }
+
   /// A client that accepts port 8443 only with [expected]. Used for
   /// the last pairing step, before the pin is saved.
   static HttpClient clientPinnedTo(String expected) {
@@ -135,6 +181,8 @@ class LaptopTrust {
 
     client.badCertificateCallback = (cert, host, port) =>
         port == lanPort && fingerprint(cert.der) == expected;
+
+    useOwnCheck(client, (cert, host) => fingerprint(cert.der) == expected);
 
     return client;
   }
@@ -155,6 +203,12 @@ class LaptopTrust {
       return true;
     };
 
+    useOwnCheck(client, (cert, host) {
+      seen.putIfAbsent(host, () => <String>{}).add(fingerprint(cert.der));
+
+      return true;
+    });
+
     return client;
   }
 }
@@ -167,6 +221,12 @@ class LaptopHttpOverrides extends HttpOverrides {
     final client = super.createHttpClient(context);
 
     client.badCertificateCallback = LaptopTrust.acceptPinned;
+
+    LaptopTrust.useOwnCheck(
+      client,
+      (cert, host) => LaptopTrust.acceptPinned(cert, host, LaptopTrust.lanPort),
+      normalContext: context,
+    );
 
     return client;
   }
@@ -232,6 +292,10 @@ class LanVideoRelay {
 
     final client = HttpClient();
     client.badCertificateCallback = LaptopTrust.acceptPinned;
+    LaptopTrust.useOwnCheck(
+      client,
+      (cert, host) => LaptopTrust.acceptPinned(cert, host, LaptopTrust.lanPort),
+    );
     client.autoUncompress = false;
     client.connectionTimeout = const Duration(seconds: 10);
     _client = client;
