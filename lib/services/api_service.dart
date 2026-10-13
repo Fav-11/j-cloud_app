@@ -3035,6 +3035,272 @@ class ApiService {
   }
 
   // ------------------------------------------------------------
+  // F6: LAPTOP POWER (lid close action and Wake-on-LAN)
+  // ------------------------------------------------------------
+  //
+  // The laptop reports its lid choice and whether it can be woken
+  // over the network. The wake details are saved on the phone,
+  // because the wake signal is needed exactly when the laptop is
+  // asleep and cannot be asked.
+
+  static const String _prefsWakeInfo = 'laptop_wake_info';
+
+  /// The lid choices the laptop understands.
+  static const List<String> lidModes = <String>[
+    'windows_default',
+    'plugged_in',
+    'always',
+  ];
+
+  /// The reply shown when the laptop cannot be woken.
+  static const String wakeNotSupportedMessage =
+      'This feature is not supported by your laptop.';
+
+  static Future<ApiResult<Map<String, dynamic>>> fetchPowerSettingsResult({
+    bool refresh = false,
+  }) async {
+    try {
+      final uri = Uri.parse('$_baseUrl/api/v1/system/power').replace(
+        queryParameters: refresh ? {'refresh': 'true'} : null,
+      );
+
+      final res = await http
+          .get(uri, headers: _authHeaders())
+          .timeout(const Duration(seconds: 45));
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<Map<String, dynamic>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 404) {
+        return ApiResult<Map<String, dynamic>>.error(
+          FailureKind.unknown,
+          'Update My Cloud on your laptop to use these settings.',
+          scope: ApiScope.laptop,
+          statusCode: res.statusCode,
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+
+        if (decoded is Map<String, dynamic>) {
+          final wake = decoded['wake'];
+
+          if (wake is Map<String, dynamic>) {
+            await _saveWakeInfo(wake);
+          }
+
+          return ApiResult<Map<String, dynamic>>.success(decoded);
+        }
+
+        return ApiResult<Map<String, dynamic>>.error(
+          FailureKind.malformedResponse,
+          defaultMessageFor(FailureKind.malformedResponse),
+          scope: ApiScope.laptop,
+          statusCode: res.statusCode,
+        );
+      }
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Refreshes the saved wake details in the background. Errors are
+  /// ignored: the previously saved details stay.
+  static Future<void> refreshSavedWakeInfo() async {
+    try {
+      await fetchPowerSettingsResult();
+    } catch (_) {
+      // Keep what was saved.
+    }
+  }
+
+  static Future<ApiResult<Map<String, dynamic>>> setLidModeResult(
+    String mode,
+  ) async {
+    try {
+      final res = await http
+          .post(
+            Uri.parse('$_baseUrl/api/v1/system/power/lid'),
+            headers: _authHeaders(),
+            body: jsonEncode({'mode': mode}),
+          )
+          .timeout(const Duration(seconds: 45));
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<Map<String, dynamic>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+
+        if (decoded is Map<String, dynamic> &&
+            decoded['lid'] is Map<String, dynamic>) {
+          return ApiResult<Map<String, dynamic>>.success(
+            decoded['lid'] as Map<String, dynamic>,
+          );
+        }
+
+        return ApiResult<Map<String, dynamic>>.error(
+          FailureKind.malformedResponse,
+          defaultMessageFor(FailureKind.malformedResponse),
+          scope: ApiScope.laptop,
+          statusCode: res.statusCode,
+        );
+      }
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  static Future<void> _saveWakeInfo(Map<String, dynamic> wake) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+
+      await prefs.setString(_prefsWakeInfo, jsonEncode(wake));
+    } catch (_) {
+      // Saving is best effort.
+    }
+  }
+
+  /// The wake details the laptop last reported, or null if the app
+  /// has never checked.
+  static Future<Map<String, dynamic>?> loadSavedWakeInfo() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefsWakeInfo);
+
+      if (raw == null) return null;
+
+      final decoded = jsonDecode(raw);
+
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Sends the Wake-on-LAN signal using the saved details.
+  ///
+  /// Returns the message to show. The signal only works when the
+  /// phone is on the same network as the laptop, and the laptop is
+  /// asleep (not shut down).
+  static Future<String> sendWakeSignal() async {
+    final wake = await loadSavedWakeInfo();
+
+    if (wake == null) {
+      return 'Connect to your laptop once so My Cloud can check '
+          'whether it can be woken.';
+    }
+
+    final status = wake['status']?.toString();
+
+    if (status == 'not_allowed') {
+      return 'Windows has not allowed your laptop to be woken. '
+          'See Settings > Laptop power.';
+    }
+
+    if (status != 'ready') {
+      return wakeNotSupportedMessage;
+    }
+
+    final mac = wake['mac']?.toString() ?? '';
+    final macBytes = <int>[];
+
+    for (final part in mac.split(':')) {
+      final value = int.tryParse(part, radix: 16);
+
+      if (value == null) break;
+
+      macBytes.add(value);
+    }
+
+    if (macBytes.length != 6) {
+      return wakeNotSupportedMessage;
+    }
+
+    // Magic packet: 6 x 0xFF, then the MAC 16 times.
+    final packet = <int>[];
+
+    for (var i = 0; i < 6; i++) {
+      packet.add(0xFF);
+    }
+
+    for (var i = 0; i < 16; i++) {
+      packet.addAll(macBytes);
+    }
+
+    final targets = <InternetAddress>[
+      InternetAddress('255.255.255.255'),
+    ];
+
+    final broadcast = InternetAddress.tryParse(
+      wake['broadcast']?.toString() ?? '',
+    );
+
+    if (broadcast != null &&
+        broadcast.type == InternetAddressType.IPv4 &&
+        broadcast.address != '255.255.255.255') {
+      targets.add(broadcast);
+    }
+
+    RawDatagramSocket? socket;
+
+    try {
+      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      socket.broadcastEnabled = true;
+
+      var sent = 0;
+
+      for (var round = 0; round < 3; round++) {
+        for (final target in targets) {
+          for (final port in const <int>[9, 7]) {
+            sent += socket.send(packet, target, port) > 0 ? 1 : 0;
+          }
+        }
+
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+
+      if (sent == 0) {
+        return 'Could not send the wake signal. Make sure your phone is '
+            'on the same Wi-Fi as your laptop.';
+      }
+
+      return 'Wake signal sent. If your phone is on the same Wi-Fi as '
+          'your laptop, it should be back in about 30 seconds.';
+    } catch (e) {
+      AppLog.w('ApiService', 'F6: wake signal failed: $e');
+
+      return 'Could not send the wake signal. Make sure your phone is '
+          'on the same Wi-Fi as your laptop.';
+    } finally {
+      socket?.close();
+    }
+  }
+
+  // ------------------------------------------------------------
   // REACTIVATE THIS LAPTOP
   // ------------------------------------------------------------
   //

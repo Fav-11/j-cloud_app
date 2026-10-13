@@ -38,6 +38,70 @@ class _HomeTabState extends State<HomeTab> {
       _recentFilesFuture = ApiService.fetchRecentFiles();
       _sysInfoFuture = ApiService.fetchSystemInfoResult();
     });
+
+    // F6: while the laptop answers, keep the saved wake details
+    // current, so Wake laptop works once it is asleep.
+    _sysInfoFuture.then((result) {
+      if (result.isSuccess) ApiService.refreshSavedWakeInfo();
+    });
+  }
+
+  // ------------------------------------------------------------
+  // F6: WAKE LAPTOP
+  // ------------------------------------------------------------
+
+  bool _waking = false;
+
+  Future<void> _wakeLaptop() async {
+    setState(() => _waking = true);
+
+    final message = await ApiService.sendWakeSignal();
+
+    if (!mounted) return;
+
+    setState(() => _waking = false);
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+
+    if (message.startsWith('Wake signal sent')) {
+      Future<void>.delayed(const Duration(seconds: 30), () {
+        if (mounted) _refreshData();
+      });
+    }
+  }
+
+  Widget _buildWakeButton() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: TextButton.icon(
+        style: TextButton.styleFrom(
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(0, 32),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: _waking ? null : _wakeLaptop,
+        icon: _waking
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppColors.accent,
+                ),
+              )
+            : const Icon(
+                Icons.power_settings_new,
+                color: AppColors.accent,
+                size: 16,
+              ),
+        label: const Text(
+          'Wake laptop',
+          style: TextStyle(color: AppColors.accent, fontSize: 13),
+        ),
+      ),
+    );
   }
 
   String _getGreeting() {
@@ -309,6 +373,9 @@ class _HomeTabState extends State<HomeTab> {
                                   compact: false,
                                   status: _statusFor(snapshot),
                                 ),
+                                if (_statusFor(snapshot) ==
+                                    ServerStatus.unreachable)
+                                  _buildWakeButton(),
                               ],
                             ),
                           ),

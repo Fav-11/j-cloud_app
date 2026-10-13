@@ -698,6 +698,9 @@ class _SettingsTabState extends State<SettingsTab> {
                     );
                   },
                 ),
+                // F6: lid choice and Wake-on-LAN.
+                const SizedBox(height: AppSpacing.xxl),
+                const _LaptopPowerSection(),
               ],
             ),
     );
@@ -810,6 +813,314 @@ class _SetPasswordDialogState extends State<_SetPasswordDialog> {
           child: const Text('Continue'),
         ),
       ],
+    );
+  }
+}
+
+/// F6. Lid close action and Wake-on-LAN status for the paired laptop.
+class _LaptopPowerSection extends StatefulWidget {
+  const _LaptopPowerSection();
+
+  @override
+  State<_LaptopPowerSection> createState() => _LaptopPowerSectionState();
+}
+
+class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
+  bool _loading = true;
+  bool _saving = false;
+  String? _error;
+  Map<String, dynamic>? _lid;
+  Map<String, dynamic>? _wake;
+
+  static const Map<String, String> _lidTitles = <String, String>{
+    'windows_default': 'Windows default',
+    'plugged_in': 'Keep running when plugged in',
+    'always': 'Keep running always',
+  };
+
+  static const Map<String, String> _lidDetails = <String, String>{
+    'windows_default': 'Closing the lid does what Windows had before.',
+    'plugged_in':
+        'Closing the lid keeps My Cloud running while charging. '
+            'On battery, Windows decides.',
+    'always':
+        'Closing the lid keeps My Cloud running, even on battery. '
+            'Uses more battery. Do not put the laptop in a bag while on.',
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load({bool refresh = false}) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    final result = await ApiService.fetchPowerSettingsResult(refresh: refresh);
+
+    if (!mounted) return;
+
+    setState(() {
+      _loading = false;
+
+      if (result.isSuccess) {
+        final data = result.data!;
+        _lid = data['lid'] is Map<String, dynamic>
+            ? data['lid'] as Map<String, dynamic>
+            : null;
+        _wake = data['wake'] is Map<String, dynamic>
+            ? data['wake'] as Map<String, dynamic>
+            : null;
+      } else {
+        _error = result.failure!.message;
+      }
+    });
+  }
+
+  Future<void> _chooseLidMode() async {
+    final current = _lid?['mode']?.toString() ?? 'windows_default';
+
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        backgroundColor: AppColors.surface,
+        title: const Text(
+          'When the lid is closed',
+          style: TextStyle(color: AppColors.textPrimary),
+        ),
+        children: [
+          for (final mode in ApiService.lidModes)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(mode),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    mode == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    color: AppColors.accent,
+                    size: 20,
+                  ),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _lidTitles[mode]!,
+                          style: const TextStyle(
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _lidDetails[mode]!,
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (picked == null || picked == current || !mounted) return;
+
+    setState(() => _saving = true);
+
+    final result = await ApiService.setLidModeResult(picked);
+
+    if (!mounted) return;
+
+    setState(() {
+      _saving = false;
+
+      if (result.isSuccess) {
+        _lid = result.data;
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.isSuccess
+              ? 'Saved: ${_lidTitles[picked]}.'
+              : result.failure!.message,
+        ),
+      ),
+    );
+  }
+
+  String _wakeText() {
+    final wake = _wake;
+
+    if (wake == null) return 'Could not check. Pull down to try again.';
+
+    final status = wake['status']?.toString();
+    final reason = wake['reason']?.toString();
+    final device = wake['device']?.toString() ?? 'your network card';
+
+    if (status == 'ready') {
+      return 'Ready. When the laptop is asleep, use Wake laptop on Home. '
+          'Your phone must be on the same Wi-Fi.';
+    }
+
+    if (status == 'not_allowed' && reason == 'magic_packet_off') {
+      return 'Turned off in Windows. On the laptop open Device Manager > '
+          'Network adapters > $device > Advanced, and set '
+          '"Wake on Magic Packet" to Enabled.';
+    }
+
+    if (status == 'not_allowed') {
+      return 'Turned off in Windows. On the laptop open Device Manager > '
+          'Network adapters > $device > Power Management, and tick '
+          '"Allow this device to wake the computer".';
+    }
+
+    if (status == 'unknown') {
+      return 'Could not check. Pull down to try again.';
+    }
+
+    return ApiService.wakeNotSupportedMessage;
+  }
+
+  Widget _card(Widget child) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: AppColors.divider),
+      ),
+      child: child,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final children = <Widget>[
+      const Text(
+        'Laptop power',
+        style: TextStyle(
+          color: AppColors.textPrimary,
+          fontWeight: FontWeight.bold,
+          fontSize: 14,
+        ),
+      ),
+      const SizedBox(height: AppSpacing.md),
+    ];
+
+    if (_loading) {
+      children.add(
+        _card(
+          const Padding(
+            padding: EdgeInsets.all(AppSpacing.lg),
+            child: Center(
+              child: CircularProgressIndicator(color: AppColors.accent),
+            ),
+          ),
+        ),
+      );
+    } else if (_error != null) {
+      children.add(
+        _card(
+          ListTile(
+            leading: const Icon(Icons.power_settings_new,
+                color: AppColors.textSecondary),
+            title: Text(
+              _error!,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 13,
+              ),
+            ),
+            trailing: IconButton(
+              icon: const Icon(Icons.refresh, color: AppColors.accent),
+              onPressed: () => _load(refresh: true),
+            ),
+          ),
+        ),
+      );
+    } else {
+      final lidSupported = _lid?['supported'] == true;
+      final mode = _lid?['mode']?.toString() ?? 'windows_default';
+
+      children.add(
+        _card(
+          ListTile(
+            leading: const Icon(Icons.laptop_chromebook_outlined,
+                color: AppColors.accent),
+            title: const Text(
+              'When the lid is closed',
+              style: TextStyle(color: AppColors.textPrimary),
+            ),
+            subtitle: Text(
+              lidSupported
+                  ? (_lidTitles[mode] ?? _lidTitles['windows_default']!)
+                  : 'Your laptop does not let My Cloud change this.',
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 12,
+              ),
+            ),
+            trailing: _saving
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppColors.accent,
+                    ),
+                  )
+                : (lidSupported
+                    ? const Icon(Icons.chevron_right,
+                        color: AppColors.textSecondary)
+                    : null),
+            onTap: (lidSupported && !_saving) ? _chooseLidMode : null,
+          ),
+        ),
+      );
+
+      children.add(const SizedBox(height: AppSpacing.sm));
+
+      children.add(
+        _card(
+          ListTile(
+            leading: const Icon(Icons.wifi_tethering, color: AppColors.accent),
+            title: const Text(
+              'Wake laptop over Wi-Fi',
+              style: TextStyle(color: AppColors.textPrimary),
+            ),
+            subtitle: Text(
+              _wakeText(),
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 12,
+              ),
+            ),
+            trailing: IconButton(
+              icon: const Icon(Icons.refresh, color: AppColors.textSecondary),
+              tooltip: 'Check again',
+              onPressed: () => _load(refresh: true),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
     );
   }
 }
