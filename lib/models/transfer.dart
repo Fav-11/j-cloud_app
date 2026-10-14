@@ -72,6 +72,10 @@ class TransferTask {
   /// User-facing error message on failure.
   String? error;
 
+  /// F4: refusal metadata. Null for failures without an HTTP reply.
+  int? errorStatusCode;
+  String? errorCode;
+
   /// User-facing note on a COMPLETED transfer, e.g. "You've now
   /// reached today's upload limit." Null when there is nothing to
   /// add beyond the normal success display.

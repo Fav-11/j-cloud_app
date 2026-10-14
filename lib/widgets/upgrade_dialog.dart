@@ -209,6 +209,48 @@ class UpgradeDialog {
     );
   }
 
+  /// F4: a user-requested prompt for a failed upload, download or
+  /// cloud-save start. No pop-ups are opened automatically by the queue.
+  static Future<bool> forTransferFailure(
+    BuildContext context, {
+    required int? statusCode,
+    required String message,
+    required String feature,
+    String? code,
+  }) async {
+    if (!ApiService.isTransferUpgradeResponse(
+      statusCode,
+      message,
+      code: code,
+    )) {
+      return false;
+    }
+
+    if (ApiService.isDailyTransferLimitResponse(statusCode, message)) {
+      await show(
+        context,
+        target: UpgradeTarget.premium,
+        feature: feature,
+        reason: '$message You can wait for your daily allowance to renew, '
+            'or view the Premium plan for unlimited uploads and downloads.',
+      );
+    } else if (code == 'export_premium_required') {
+      await show(
+        context,
+        target: UpgradeTarget.premium,
+        feature: feature,
+        reason: message,
+      );
+    } else {
+      await showIfPlanLimit(
+        context,
+        statusCode: statusCode,
+        message: message,
+      );
+    }
+    return true;
+  }
+
   // ------------------------------------------------------------
   // FROM A REFUSED REQUEST (F4)
   // ------------------------------------------------------------

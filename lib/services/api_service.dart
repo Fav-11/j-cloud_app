@@ -2554,6 +2554,29 @@ class ApiService {
         lower.contains('an active basic or premium subscription');
   }
 
+  /// F4: distinguish daily allowance refusals from other HTTP 429s.
+  static bool isDailyTransferLimitResponse(int? status, String message) {
+    if (status != 429) return false;
+    final lower = message.toLowerCase();
+    return lower.contains('daily') &&
+        lower.contains('limit') &&
+        (lower.contains('upload') ||
+            lower.contains('download') ||
+            lower.contains('usage'));
+  }
+
+  /// A transfer should offer plans only when the refusal identifies
+  /// an allowance or subscription problem, never for a bare 403/429.
+  static bool isTransferUpgradeResponse(
+    int? status,
+    String message, {
+    String? code,
+  }) {
+    if (isDailyTransferLimitResponse(status, message)) return true;
+    if (status == 403 && code == 'export_premium_required') return true;
+    return status != null && isPlanLimitResponse(status, message);
+  }
+
   // ============================================================
   // RECENTS (D14 / F2)
   // ============================================================
@@ -2733,6 +2756,9 @@ class ApiService {
     /// to learn the size until the download finished, so every byte
     /// counter read 0 for the whole transfer and then jumped to full.
     void Function(int totalBytes)? onTotalBytes,
+
+    /// F4: report the laptop's refusal without changing the File? API.
+    void Function(ApiFailure failure)? onFailure,
   }) async {
     final client = http.Client();
 
@@ -2750,12 +2776,14 @@ class ApiService {
 
       final response = await client.send(request);
 
-      if (response.statusCode == 401) {
-        await _handleUnauthorized();
-        return null;
-      }
-
       if (response.statusCode != 200) {
+        // Read the error body only on a refusal, before opening a file.
+        // Successful downloads still stream directly to disk.
+        if (response.statusCode == 401) {
+          await _handleUnauthorized();
+        }
+        final refusal = await http.Response.fromStream(response);
+        onFailure?.call(_failureFromResponse(refusal));
         if (kDebugMode) {
           print(
               'ApiService: streamed download failed -> ${response.statusCode}');
@@ -2807,6 +2835,7 @@ class ApiService {
       if (kDebugMode) {
         print('ApiService: streamed download error -> $e');
       }
+      onFailure?.call(_failureFromException(e));
     } finally {
       client.close();
     }
@@ -4611,7 +4640,11 @@ class ApiService {
 
       final code = _errorCode(res);
       AppLog.w('ApiService', 'Cloud save refused -> ${res.statusCode} $code');
-      return ExportStart.failed(_exportMessage(code, res), code: code);
+      return ExportStart.failed(
+        _exportMessage(code, res),
+        code: code,
+        statusCode: res.statusCode,
+      );
     } on TimeoutException {
       return const ExportStart.failed(
         'The laptop took too long to answer. Try again.',
@@ -4815,13 +4848,16 @@ enum ExportSupport {
 class ExportStart {
   const ExportStart.started(this.jobId)
       : message = null,
-        code = null;
+        code = null,
+        statusCode = null;
 
-  const ExportStart.failed(this.message, {this.code}) : jobId = null;
+  const ExportStart.failed(this.message, {this.code, this.statusCode})
+      : jobId = null;
 
   final String? jobId;
   final String? message;
   final String? code;
+  final int? statusCode;
 }
 
 /// One reading of a cloud save's state on the laptop.

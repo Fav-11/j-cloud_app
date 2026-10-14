@@ -271,6 +271,7 @@ class TransferManager {
     } else {
       task.status = TransferStatus.failed;
       task.error = result.message;
+      task.errorStatusCode = result.statusCode;
     }
 
     task.finishedAt = DateTime.now();
@@ -314,6 +315,11 @@ class TransferManager {
     final file = await ApiService.downloadFileStreamed(
       filePath: filePath,
       savePath: savePath,
+      onFailure: (failure) {
+        task.error = failure.message;
+        task.errorStatusCode = failure.statusCode;
+        task.errorCode = failure.code;
+      },
       // D52. The size was previously unknown for the entire download,
       // so the `totalBytes > 0` guard below never passed and
       // bytesTransferred read 0 all the way through, then jumped to the
@@ -349,7 +355,7 @@ class TransferManager {
       }
     } else {
       task.status = TransferStatus.failed;
-      task.error = 'Download failed.';
+      task.error ??= 'Download failed.';
     }
 
     task.finishedAt = DateTime.now();
@@ -484,6 +490,8 @@ class TransferManager {
     );
     final jobId = start.jobId;
     if (jobId == null) {
+      task.errorStatusCode = start.statusCode;
+      task.errorCode = start.code;
       _finishCloud(
         task,
         TransferStatus.failed,

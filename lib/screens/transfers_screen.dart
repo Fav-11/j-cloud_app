@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../services/transfer_manager.dart';
+import '../services/api_service.dart';
+import '../widgets/upgrade_dialog.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 
@@ -155,6 +157,12 @@ class _TransferTile extends StatelessWidget {
     final showBar =
         task.status == TransferStatus.running ||
         task.status == TransferStatus.queued;
+    final showPlans = task.status == TransferStatus.failed &&
+        ApiService.isTransferUpgradeResponse(
+          task.errorStatusCode,
+          task.error ?? '',
+          code: task.errorCode,
+        );
 
     return Container(
       margin: const EdgeInsets.only(bottom: AppSpacing.md),
@@ -231,6 +239,43 @@ class _TransferTile extends StatelessWidget {
               fontSize: 12,
             ),
           ),
+          if (task.status == TransferStatus.completed &&
+              !task.isCloudSave &&
+              task.notice != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              task.notice!,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 12,
+              ),
+            ),
+          ],
+          if (showPlans)
+            TextButton.icon(
+              icon: const Icon(
+                LucideIcons.badgeCheck,
+                color: AppColors.accent,
+                size: 16,
+              ),
+              label: const Text(
+                'See plans',
+                style: TextStyle(color: AppColors.accent),
+              ),
+              onPressed: () async {
+                await UpgradeDialog.forTransferFailure(
+                  context,
+                  statusCode: task.errorStatusCode,
+                  message: task.error ?? '',
+                  code: task.errorCode,
+                  feature: task.isCloudSave
+                      ? 'save a file to the cloud'
+                      : task.direction == TransferDirection.upload
+                          ? 'upload a file'
+                          : 'download a file',
+                );
+              },
+            ),
         ],
       ),
     );
