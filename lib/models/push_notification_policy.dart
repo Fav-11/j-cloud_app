@@ -1,0 +1,24 @@
+import 'dart:convert';
+
+// Extra local rejection checks only. JWT parsing here is NOT authentication;
+// the backend remains responsible for signature, expiry, revocation and ownership.
+class PushNotificationPolicy {
+  static bool opaque(Object? value) => value is String && value.length == 43 &&
+      RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(value);
+
+  static int? tokenOwner(String? token) {
+    try {
+      final parts = token?.split('.');
+      if (parts == null || parts.length != 3) return null;
+      final payload = jsonDecode(utf8.decode(
+          base64Url.decode(base64Url.normalize(parts[1]))));
+      final id = payload is Map ? payload['user_id'] : null;
+      return id is int && id > 0 ? id : null;
+    } catch (_) { return null; }
+  }
+
+  static bool accepts(Map<String, dynamic> data, Map<String, dynamic> reg) =>
+      reg['confirmed'] == true && opaque(reg['id']) && opaque(reg['guard']) &&
+      data.length == 3 && data['kind'] == 'jcloud_b1_test' &&
+      data['registration_id'] == reg['id'] && opaque(data['event_id']);
+}

@@ -10,6 +10,7 @@ import 'screens/connection_screen.dart';
 import 'services/connectivity_service.dart';
 import 'services/laptop_trust.dart';
 import 'services/notification_service.dart';
+import 'services/push_notification_service.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -95,6 +96,12 @@ Future<void> main() async {
 
   // Notifications are optional. Initialization never changes account/pairing.
   await NotificationService.instance.start();
+  try {
+    await PushNotificationService.instance.start()
+        .timeout(const Duration(seconds: 10));
+  } catch (_) {
+    // Optional push initialization must not prevent file access or startup.
+  }
   ConnectivityService.instance.start();
   runApp(
     const MyCloudApp(),

@@ -57,6 +57,7 @@ dependencies:
   # Item 3A: verified API baseline; update versions separately after testing.
   flutter_local_notifications: 19.5.0
   firebase_core: 4.15.0
+  firebase_messaging: 16.7.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

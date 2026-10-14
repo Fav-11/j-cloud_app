@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'api_service.dart';
 import '../models/api_result.dart';
+import '../models/push_notification_policy.dart';
 import '../utils/app_log.dart';
 
 /// Result of initializing a Paystack transaction.
@@ -132,6 +133,44 @@ class OnlineService {
   // There is now exactly one authority (ApiService) and this getter
   // forwards to it. Every '$_onlineBaseUrl/...' below is unchanged.
   static String get _onlineBaseUrl => ApiService.onlineBaseUrl;
+
+  // Narrow B1 surface: existing JWT refresh, fresh phone proof on each attempt.
+  static Future<Map<String, dynamic>?> pushB1(String operation,
+      Map<String, dynamic> fields, {int? expectedOwner}) async {
+    const allowed = {'enroll', 'confirm', 'disable', 'test', 'status'};
+    if (!allowed.contains(operation)) return null;
+    final base = _onlineBaseUrl.replaceFirst(RegExp(r'/+$'), '');
+    final uri = Uri.tryParse(base);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
+      return null;
+    }
+    try {
+      final response = await _sendWithRefresh((token) async {
+        if (_onlineBaseUrl.replaceFirst(RegExp(r'/+$'), '') != base ||
+            (expectedOwner != null &&
+             PushNotificationPolicy.tokenOwner(token) != expectedOwner)) {
+          return http.Response('{}', 409);
+        }
+        final refresh = await _getRefreshToken();
+        if (refresh == null) return http.Response('{}', 409);
+        final client = http.Client();
+        try {
+          final request = http.Request('POST', Uri.parse(
+              '$base/api/v1/notifications/b1/$operation'))
+            ..followRedirects = false
+            ..headers.addAll(_headers(token))
+            ..body = jsonEncode({...fields, 'refresh_token': refresh});
+          final stream = await client.send(request).timeout(_typedTimeout);
+          return await http.Response.fromStream(stream).timeout(_typedTimeout);
+        } finally { client.close(); }
+      });
+      if (response == null || response.statusCode != 200) return null;
+      final value = jsonDecode(response.body);
+      return value is Map<String, dynamic> ? value : null;
+    } catch (_) { return null; }
+  }
+
 
   static const String _tokenKey = 'online_auth_token';
 

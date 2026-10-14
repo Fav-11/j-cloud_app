@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../services/notification_service.dart';
+import '../services/push_notification_service.dart';
 import '../services/online_service.dart';
 import '../services/api_service.dart';
 import '../theme/app_colors.dart';
@@ -88,7 +89,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
         title: const Text('Notifications'),
       ),
       body: AnimatedBuilder(
-        animation: _service,
+        animation: Listenable.merge([_service, PushNotificationService.instance]),
         builder: (context, _) => ListView(
           padding: const EdgeInsets.all(20),
           children: [
@@ -110,7 +111,11 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                           : 'Android permission is needed.'))),
               value: _service.enabled,
               onChanged: !_service.ready || _busy ? null : (value) {
-                _run(() async { await _service.setEnabled(value); });
+                _run(() async {
+                  if (await _service.setEnabled(value) && !value) {
+                    await PushNotificationService.instance.disable();
+                  }
+                });
               },
             ),
             SwitchListTile(
@@ -136,7 +141,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                 foregroundColor: Colors.black,
               ),
               icon: const Icon(LucideIcons.bellRing),
-              label: const Text('Send a test notification'),
+              label: const Text('Send a local test notification'),
               onPressed: !_service.enabled || !_service.allowedByAndroid || _busy
                   ? null : () => _run(_service.testNotification),
             ),
@@ -151,7 +156,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
               leading: const Icon(LucideIcons.cloud, color: AppColors.accent),
               title: const Text('Firebase setup'),
               subtitle: Text(_service.firebaseReady
-                  ? 'Firebase initialized. Server-origin push is not enabled yet.'
+                  ? 'Firebase initialized. Register this phone below for private push tests.'
                   : 'Firebase initialization unavailable. Local alerts can still work.'),
             ),
             OutlinedButton.icon(
@@ -165,10 +170,42 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                 color: _senderVerified ? AppColors.success : AppColors.textSecondary,
               )),
             ],
+            const SizedBox(height: 16),
+            const Text('Private online push — B1'),
+            const SizedBox(height: 8),
+            Text(PushNotificationService.instance.message,
+                style: const TextStyle(color: AppColors.textSecondary)),
+            OutlinedButton(
+              onPressed: _busy || PushNotificationService.instance.busy ||
+                  !_service.enabled || !_service.allowedByAndroid ? null :
+                  () => _run(PushNotificationService.instance.enroll),
+              child: const Text('Register this phone for push'),
+            ),
+            OutlinedButton(
+              onPressed: _busy || PushNotificationService.instance.busy ? null :
+                  () => _run(() => PushNotificationService.instance.test()),
+              child: const Text('Send private online test now'),
+            ),
+            OutlinedButton(
+              onPressed: _busy || PushNotificationService.instance.busy ? null :
+                  () => _run(() => PushNotificationService.instance.test(delayed: true)),
+              child: const Text('Test in background — 15 seconds'),
+            ),
+            OutlinedButton(
+              onPressed: _busy || PushNotificationService.instance.busy ? null :
+                  () => _run(PushNotificationService.instance.disable),
+              child: const Text('Disable phone push'),
+            ),
+            OutlinedButton(
+              onPressed: _busy || PushNotificationService.instance.busy ? null :
+                  () => _run(PushNotificationService.instance.checkStatus),
+              child: const Text('Check latest online test'),
+            ),
             const SizedBox(height: 12),
             const Text(
-              'Closed-app push requires the next backend batch. This batch does '
-              'not keep phone transfers alive after process termination, and '
+              'B1 provides manual data-only push tests, not automatic business events. '
+              'Expired account authorization suppresses background tests until the app is reopened. '
+              'It does not keep transfers alive after process termination, and '
               'does not alert again for restored cloud-save history.\n\n'
               'The first connection check is a baseline, not a startup alert. '
               'Subsequent confirmed changes settle for 10 seconds before alerting. '

@@ -1240,6 +1240,9 @@ class ApiService {
   // Runtime fields and SharedPreferences are cleared together
   // so the two can never diverge.
 
+  // Optional B1 persisted suppression; never changes laptop pairing authority.
+  static Future<void> Function()? beforeNotificationSessionClear;
+
   static Future<void> clearSession() async {
     _onlineToken = null;
     _phoneRefreshToken = null;
@@ -1251,6 +1254,11 @@ class ApiService {
     _connectionMode = 'offline';
     // Invalidate queued alerts before awaiting credential cleanup.
     notificationSessionChanges.value++;
+    try {
+      await beforeNotificationSessionClear?.call();
+    } catch (_) {
+      // Keep existing sign-out cleanup running; unreadable push state fails closed.
+    }
 
     final prefs = await SharedPreferences.getInstance();
 
@@ -1762,7 +1770,22 @@ class ApiService {
   // REFRESH PHONE ACCESS TOKEN
   // ------------------------------------------------------------
 
+  static Future<bool>? _phoneRefreshInFlight;
+
+  // Prevent concurrent foreground callers from spending the same token twice.
   static Future<bool> refreshPhoneAccessToken() async {
+    final pending = _phoneRefreshInFlight;
+    if (pending != null) return await pending;
+    final running = _refreshPhoneAccessTokenOnce();
+    _phoneRefreshInFlight = running;
+    try {
+      return await running;
+    } finally {
+      if (identical(_phoneRefreshInFlight, running)) _phoneRefreshInFlight = null;
+    }
+  }
+
+  static Future<bool> _refreshPhoneAccessTokenOnce() async {
     _lastRefreshUnreachable = false;
 
     if (_phoneRefreshToken == null || _phoneRefreshToken!.isEmpty) {
@@ -1770,6 +1793,9 @@ class ApiService {
 
       return false;
     }
+
+    final refreshEpoch = notificationSessionChanges.value;
+    final presentedRefresh = _phoneRefreshToken;
 
     try {
       final res = await http.post(
@@ -1780,18 +1806,21 @@ class ApiService {
           'Content-Type': 'application/json',
         },
         body: jsonEncode({
-          'refresh_token': _phoneRefreshToken,
+          'refresh_token': presentedRefresh,
         }),
       );
+
+      if (refreshEpoch != notificationSessionChanges.value ||
+          _phoneRefreshToken != presentedRefresh) {
+        return false;
+      }
 
       if (kDebugMode) {
         print(
           'PHONE REFRESH STATUS: ${res.statusCode}',
         );
 
-        print(
-          'PHONE REFRESH RESPONSE: ${res.body}',
-        );
+        // Refresh responses contain credentials; never log their body.
       }
 
       if (res.statusCode == 200) {
