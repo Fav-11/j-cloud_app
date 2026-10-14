@@ -753,6 +753,39 @@ class OnlineService {
     }
   }
 
+  /// Stage B0: hosted credentials check, using the existing account refresh path.
+  /// This does not register a phone or send a notification.
+  static Future<ApiResult<Map<String, dynamic>>>
+      fetchNotificationSenderStatusResult() async {
+    try {
+      final res = await _sendWithRefresh(
+        (token) => http.get(
+          Uri.parse('$_onlineBaseUrl/api/v1/notifications/sender-status'),
+          headers: _headers(token),
+        ),
+      );
+      if (res == null) {
+        return _signedOut<Map<String, dynamic>>();
+      }
+      if (res.statusCode != 200) {
+        return ApiResult<Map<String, dynamic>>.failure(
+          _onlineFailure(res, fallback: 'Could not check the online notification sender.'),
+        );
+      }
+      final data = jsonDecode(res.body);
+      if (data is! Map<String, dynamic>) {
+        return ApiResult<Map<String, dynamic>>.error(
+          FailureKind.malformedResponse,
+          defaultMessageFor(FailureKind.malformedResponse, scope: ApiScope.online),
+          scope: ApiScope.online,
+        );
+      }
+      return ApiResult<Map<String, dynamic>>.success(data);
+    } catch (e) {
+      return ApiResult<Map<String, dynamic>>.failure(_errorFailure(e));
+    }
+  }
+
   /// Typed profile (D06 remainder). Same request as fetchProfile(),
   /// which stays unchanged for any older caller. A failure says why:
   /// signed out, no internet, or a server problem.
