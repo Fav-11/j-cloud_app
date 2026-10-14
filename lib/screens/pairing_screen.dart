@@ -4,6 +4,7 @@
 // shows a 6-digit code; the user types it here. The phone works out
 // the same code itself and sends the sign-in only if they match.
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../services/api_service.dart';
 import 'root_shell.dart';
@@ -222,7 +223,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               const Icon(
-                Icons.laptop_mac,
+                LucideIcons.laptop,
                 size: 80,
               ),
               const SizedBox(height: 24),

@@ -23,6 +23,7 @@
 // your build, the analyzer will name it and it is a one-word fix.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../screens/subscription_screen.dart';
 import '../services/api_service.dart';
@@ -71,8 +72,8 @@ class UpgradeDialog {
             children: [
               Icon(
                 isPremium
-                    ? Icons.workspace_premium_outlined
-                    : Icons.lock_open_outlined,
+                    ? LucideIcons.badgeCheck
+                    : LucideIcons.lockOpen,
                 color: AppColors.accent,
               ),
               const SizedBox(width: AppSpacing.sm),

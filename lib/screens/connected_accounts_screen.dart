@@ -12,6 +12,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../widgets/brand_icon.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/api_service.dart';
@@ -36,7 +38,7 @@ class _CloudAccount {
   /// The laptop's provider name: 'google_drive' or 'onedrive'.
   final String provider;
   final String name;
-  final IconData icon;
+  final Widget icon;
 
   bool get isGoogle => provider == 'google_drive';
 
@@ -57,12 +59,12 @@ const List<_CloudAccount> _accounts = <_CloudAccount>[
   _CloudAccount(
     provider: 'google_drive',
     name: 'Google Drive',
-    icon: Icons.add_to_drive,
+    icon: BrandIcon(brand: AppBrand.googleDrive),
   ),
   _CloudAccount(
     provider: 'onedrive',
     name: 'OneDrive',
-    icon: Icons.cloud_outlined,
+    icon: BrandIcon(brand: AppBrand.oneDrive),
   ),
 ];
 
@@ -155,14 +157,14 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
           const SizedBox(height: AppSpacing.md),
           for (final account in _accounts)
             ListTile(
-              leading: Icon(account.icon, color: AppColors.accent),
+              leading: account.icon,
               title: Text(account.name, style: _titleStyle),
               subtitle: Text(
                 _stateLine(_states[account.provider]),
                 style: _smallStyle,
               ),
               trailing: const Icon(
-                Icons.chevron_right,
+                LucideIcons.chevronRight,
                 color: AppColors.textSecondary,
               ),
               onTap: () => _open(account),
@@ -369,7 +371,7 @@ class _CloudAccountScreenState extends State<_CloudAccountScreen> {
         children: [
           if (_busy) const LinearProgressIndicator(),
           ListTile(
-            leading: Icon(_account.icon, color: AppColors.accent),
+            leading: _account.icon,
             title: Text(
               state == null
                   ? 'Checking…'
@@ -383,7 +385,7 @@ class _CloudAccountScreenState extends State<_CloudAccountScreen> {
           ),
           ListTile(
             leading: const Icon(
-              Icons.cloud_upload_outlined,
+              LucideIcons.cloudUpload,
               color: AppColors.accent,
             ),
             title: const Text('Cloud saves', style: _titleStyle),

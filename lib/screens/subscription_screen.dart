@@ -2,6 +2,7 @@
 // lib/screens/subscription_screen.dart
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/api_service.dart';
@@ -386,8 +387,8 @@ class _SubscriptionScreenState
         children: [
           Icon(
             enabled
-                ? Icons.check_circle
-                : Icons.cancel_outlined,
+                ? LucideIcons.circleCheck
+                : LucideIcons.circleX,
             size: 18,
             color: enabled
                 ? AppColors.accent
@@ -948,7 +949,7 @@ class _SubscriptionScreenState
                 child: Row(
                   children: [
                     const Icon(
-                      Icons.laptop,
+                      LucideIcons.laptop,
                       color: AppColors.accent,
                     ),
                     const SizedBox(
@@ -1027,7 +1028,7 @@ class _SubscriptionScreenState
       ),
       child: Row(
         children: [
-          const Icon(Icons.check_circle_rounded, color: AppColors.accent),
+          const Icon(LucideIcons.circleCheck, color: AppColors.accent),
           const SizedBox(width: AppSpacing.sm),
           const Expanded(
             child: Text(
@@ -1041,7 +1042,7 @@ class _SubscriptionScreenState
           ),
           IconButton(
             icon: const Icon(
-              Icons.close_rounded,
+              LucideIcons.x,
               color: AppColors.textSecondary,
               size: 18,
             ),

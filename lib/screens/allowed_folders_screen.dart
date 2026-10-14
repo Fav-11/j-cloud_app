@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/api_result.dart';
 import '../services/api_service.dart';
 import '../theme/app_colors.dart';
@@ -140,8 +141,8 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
           children: [
             Icon(
               failure.isAuthProblem
-                  ? Icons.lock_outline_rounded
-                  : Icons.cloud_off_rounded,
+                  ? LucideIcons.lock
+                  : LucideIcons.cloudOff,
               color: AppColors.textTertiary,
               size: 40,
             ),
@@ -255,7 +256,7 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
     return ListTile(
       contentPadding: EdgeInsets.zero,
       leading: const Icon(
-        Icons.folder_special_outlined,
+        LucideIcons.folderKey,
         color: AppColors.accent,
       ),
       title: Text(
@@ -274,7 +275,7 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
       ),
       trailing: IconButton(
         icon: const Icon(
-          Icons.delete_outline,
+          LucideIcons.trash2,
           color: AppColors.danger,
         ),
         onPressed: () => _confirmRemove(folder),
@@ -295,7 +296,7 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
         backgroundColor: AppColors.accent,
         foregroundColor: AppColors.onAccent,
         onPressed: _showAddFolderDialog,
-        child: const Icon(Icons.add),
+        child: const Icon(LucideIcons.plus),
       ),
       body: FutureBuilder<ApiResult<List<Map<String, dynamic>>>>(
         future: _foldersFuture,

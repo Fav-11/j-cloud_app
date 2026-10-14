@@ -1,5 +1,6 @@
 // lib/widgets/active_transfer_card.dart
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../models/transfer.dart';
 import '../theme/app_colors.dart';
@@ -31,17 +32,17 @@ class ActiveTransferCard extends StatelessWidget {
   IconData get _icon {
     switch (task.status) {
       case TransferStatus.completed:
-        return Icons.check_circle_rounded;
+        return LucideIcons.circleCheck;
       case TransferStatus.failed:
-        return Icons.error_outline_rounded;
+        return LucideIcons.circleAlert;
       case TransferStatus.cancelled:
-        return Icons.block_rounded;
+        return LucideIcons.ban;
       case TransferStatus.queued:
       case TransferStatus.running:
-        if (task.isCloudSave) return Icons.cloud_upload_rounded;
+        if (task.isCloudSave) return LucideIcons.cloudUpload;
         return task.direction == TransferDirection.upload
-            ? Icons.upload_rounded
-            : Icons.download_rounded;
+            ? LucideIcons.upload
+            : LucideIcons.download;
     }
   }
 
@@ -185,7 +186,7 @@ class ActiveTransferCard extends StatelessWidget {
             const SizedBox(width: AppSpacing.xs),
             IconButton(
               icon: const Icon(
-                Icons.close_rounded,
+                LucideIcons.x,
                 color: AppColors.textSecondary,
                 size: 18,
               ),

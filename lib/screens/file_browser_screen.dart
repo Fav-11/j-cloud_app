@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:flutter/foundation.dart';
 import '../models/app_file.dart';
 import '../models/api_result.dart';
@@ -319,7 +320,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                 const SizedBox(height: AppSpacing.lg),
                 ListTile(
                   leading: const Icon(
-                    Icons.image_outlined,
+                    LucideIcons.image,
                     color: AppColors.accent,
                   ),
                   title: const Text(
@@ -335,7 +336,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                 ),
                 ListTile(
                   leading: const Icon(
-                    Icons.insert_drive_file_outlined,
+                    LucideIcons.file,
                     color: AppColors.accent,
                   ),
                   title: const Text(
@@ -351,7 +352,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                 ),
                 ListTile(
                   leading: const Icon(
-                    Icons.create_new_folder_outlined,
+                    LucideIcons.folderPlus,
                     color: AppColors.accent,
                   ),
                   title: const Text(
@@ -478,7 +479,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                   decoration: InputDecoration(
                     hintText: 'Search files',
                     prefixIcon: const Icon(
-                      Icons.search_rounded,
+                      LucideIcons.search,
                       color: AppColors.textTertiary,
                       size: 20,
                     ),
@@ -486,7 +487,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                         ? null
                         : IconButton(
                             icon: const Icon(
-                              Icons.close_rounded,
+                              LucideIcons.x,
                               color: AppColors.textTertiary,
                               size: 18,
                             ),
@@ -510,7 +511,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
               PopupMenuButton<_FileSort>(
                 color: AppColors.surface,
                 icon: const Icon(
-                  Icons.sort_rounded,
+                  LucideIcons.listFilter,
                   color: AppColors.textSecondary,
                 ),
                 onSelected: (value) {
@@ -554,8 +555,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                 tooltip: _sortAscending ? 'Ascending' : 'Descending',
                 icon: Icon(
                   _sortAscending
-                      ? Icons.arrow_upward_rounded
-                      : Icons.arrow_downward_rounded,
+                      ? LucideIcons.arrowUp
+                      : LucideIcons.arrowDown,
                   color: AppColors.textSecondary,
                 ),
                 onPressed: () {
@@ -568,7 +569,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
               IconButton(
                 tooltip: _gridView ? 'List view' : 'Grid view',
                 icon: Icon(
-                  _gridView ? Icons.view_list_rounded : Icons.grid_view_rounded,
+                  _gridView ? LucideIcons.list : LucideIcons.layoutGrid,
                   color: AppColors.textSecondary,
                 ),
                 onPressed: () => setState(() => _gridView = !_gridView),
@@ -696,16 +697,16 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
     switch (failure.kind) {
       case FailureKind.forbidden:
-        icon = Icons.folder_off_rounded;
+        icon = LucideIcons.folderX;
         break;
       case FailureKind.planLimit:
-        icon = Icons.workspace_premium_outlined;
+        icon = LucideIcons.badgeCheck;
         break;
       case FailureKind.unauthorized:
-        icon = Icons.lock_outline_rounded;
+        icon = LucideIcons.lock;
         break;
       default:
-        icon = Icons.cloud_off_rounded;
+        icon = LucideIcons.cloudOff;
     }
 
     return Padding(
@@ -832,7 +833,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                       ],
                     ),
                   )
-                : const Icon(Icons.add_rounded),
+                : const Icon(LucideIcons.plus),
           );
         },
       ),
@@ -878,7 +879,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                                         Navigator.of(context).pop();
                                       },
                                       icon: const Icon(
-                                        Icons.arrow_back_rounded,
+                                        LucideIcons.arrowLeft,
                                       ),
                                     ),
                                   Expanded(
@@ -931,8 +932,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                                 children: [
                                   Icon(
                                     _searchQuery.isEmpty
-                                        ? Icons.folder_open_rounded
-                                        : Icons.search_off_rounded,
+                                        ? LucideIcons.folderOpen
+                                        : LucideIcons.searchX,
                                     color: AppColors.textTertiary,
                                     size: 40,
                                   ),

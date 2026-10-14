@@ -1,5 +1,6 @@
 // lib/screens/devices_screen.dart
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../services/online_service.dart';
 import '../theme/app_colors.dart';
@@ -142,7 +143,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
       child: Row(
         children: [
           const Icon(
-            Icons.laptop_mac_rounded,
+            LucideIcons.laptop,
             color: AppColors.accent,
             size: 24,
           ),
@@ -164,7 +165,14 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 const SizedBox(height: 4),
                 Row(
                   children: [
-                    Icon(Icons.circle, color: _statusColor(status), size: 7),
+                    Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: _statusColor(status),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
                     const SizedBox(width: 6),
                     Text(
                       _statusLabel(status),
@@ -192,7 +200,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
             IconButton(
               tooltip: 'Revoke',
               icon: const Icon(
-                Icons.link_off_rounded,
+                LucideIcons.unlink,
                 color: AppColors.danger,
                 size: 20,
               ),

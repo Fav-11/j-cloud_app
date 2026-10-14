@@ -79,6 +79,9 @@ flutter:
   # F10: OneDrive sign-in settings.
   assets:
     - assets/msal_config.json
+    - assets/brands/google.webp
+    - assets/brands/google_drive.webp
+    - assets/brands/onedrive.svg
 
   # To add assets to your application, add an assets section, like this:
   # assets:

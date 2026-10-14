@@ -1,5 +1,6 @@
 // lib/models/app_file.dart
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 class AppFile {
   final String name;
@@ -65,39 +66,39 @@ class AppFile {
   // place deliberately.
 
   IconData get icon {
-    if (isFolder) return Icons.folder_rounded;
+    if (isFolder) return LucideIcons.folder;
     final ext = name.split('.').last.toLowerCase();
     switch (ext) {
       case 'pdf':
-        return Icons.picture_as_pdf_rounded;
+        return LucideIcons.fileType;
       case 'png':
       case 'jpg':
       case 'jpeg':
       case 'gif':
       case 'webp':
-        return Icons.image_rounded;
+        return LucideIcons.image;
       case 'mp4':
       case 'mkv':
       case 'mov':
       case 'avi':
-        return Icons.video_library_rounded;
+        return LucideIcons.video;
       case 'mp3':
       case 'wav':
       case 'aac':
       case 'flac':
-        return Icons.audio_file_rounded;
+        return LucideIcons.fileAudio;
       case 'zip':
       case 'rar':
       case '7z':
       case 'tar':
       case 'gz':
-        return Icons.folder_zip_rounded;
+        return LucideIcons.fileArchive;
       case 'doc':
       case 'docx':
       case 'txt':
-        return Icons.description_rounded;
+        return LucideIcons.fileText;
       default:
-        return Icons.insert_drive_file_rounded;
+        return LucideIcons.file;
     }
   }
 

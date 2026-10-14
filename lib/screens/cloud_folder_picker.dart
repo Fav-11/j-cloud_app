@@ -4,6 +4,7 @@
 // Put this file in the SAME folder as file_details_sheet.dart.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../services/cloud/cloud_source.dart';
 import '../theme/app_colors.dart';
@@ -199,7 +200,7 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
           elevation: 0,
           leading: IconButton(
             icon: Icon(
-              _trail.isEmpty ? Icons.close_rounded : Icons.arrow_back_rounded,
+              _trail.isEmpty ? LucideIcons.x : LucideIcons.arrowLeft,
             ),
             tooltip: _trail.isEmpty ? 'Cancel' : 'Up one folder',
             onPressed:
@@ -212,7 +213,7 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
           ),
           actions: [
             IconButton(
-              icon: const Icon(Icons.create_new_folder_outlined),
+              icon: const Icon(LucideIcons.folderPlus),
               tooltip: 'New folder',
               onPressed: _loading || _error != null ? null : _newFolder,
             ),
@@ -268,7 +269,7 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
                       ),
                     ),
                     onPressed: _loading || _error != null ? null : _saveHere,
-                    icon: const Icon(Icons.cloud_upload_rounded),
+                    icon: const Icon(LucideIcons.cloudUpload),
                     label: const Text('Save here'),
                   ),
                 ),
@@ -296,7 +297,7 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Icon(
-                Icons.cloud_off_rounded,
+                LucideIcons.cloudOff,
                 size: 40,
                 color: AppColors.textTertiary,
               ),
@@ -340,7 +341,7 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
       itemBuilder: (context, index) {
         final folder = _folders[index];
         return ListTile(
-          leading: const Icon(Icons.folder_rounded, color: AppColors.accent),
+          leading: const Icon(LucideIcons.folder, color: AppColors.accent),
           title: Text(
             folder.name,
             maxLines: 1,
@@ -348,7 +349,7 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
             style: const TextStyle(color: AppColors.textPrimary),
           ),
           trailing: const Icon(
-            Icons.chevron_right_rounded,
+            LucideIcons.chevronRight,
             color: AppColors.textTertiary,
           ),
           onTap: () => _openFolder(folder),

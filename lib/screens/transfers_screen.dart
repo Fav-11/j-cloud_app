@@ -1,5 +1,6 @@
 // lib/screens/transfers_screen.dart
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
@@ -48,7 +49,7 @@ class TransfersScreen extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    Icons.swap_vert_rounded,
+                    LucideIcons.arrowUpDown,
                     size: 44,
                     color: AppColors.textTertiary,
                   ),
@@ -114,10 +115,10 @@ class _TransferTile extends StatelessWidget {
   final TransferTask task;
 
   IconData get _icon => task.isCloudSave
-      ? Icons.cloud_upload_rounded
+      ? LucideIcons.cloudUpload
       : task.direction == TransferDirection.upload
-          ? Icons.upload_rounded
-          : Icons.download_rounded;
+          ? LucideIcons.upload
+          : LucideIcons.download;
 
   Color get _statusColor {
     switch (task.status) {
@@ -185,7 +186,7 @@ class _TransferTile extends StatelessWidget {
               if (task.isActive)
                 IconButton(
                   icon: const Icon(
-                    Icons.close_rounded,
+                    LucideIcons.x,
                     color: AppColors.textSecondary,
                     size: 18,
                   ),
@@ -195,7 +196,7 @@ class _TransferTile extends StatelessWidget {
               else
                 IconButton(
                   icon: const Icon(
-                    Icons.delete_outline_rounded,
+                    LucideIcons.trash2,
                     color: AppColors.textSecondary,
                     size: 18,
                   ),

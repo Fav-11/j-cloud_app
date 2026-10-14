@@ -1,5 +1,6 @@
 //lib/widgets/file_list_item.dart
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/app_file.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
@@ -16,28 +17,28 @@ String formatRelativeTime(DateTime? dateTime) {
 }
 
 IconData getFileIcon(AppFile file) {
-  if (file.isFolder) return Icons.folder_rounded;
+  if (file.isFolder) return LucideIcons.folder;
   final ext = file.name.split('.').last.toLowerCase();
   switch (ext) {
     case 'pdf':
-      return Icons.picture_as_pdf_rounded;
+      return LucideIcons.fileType;
     case 'jpg':
     case 'jpeg':
     case 'png':
     case 'gif':
-      return Icons.image_rounded;
+      return LucideIcons.image;
     case 'mp4':
     case 'mkv':
     case 'avi':
-      return Icons.video_file_rounded;
+      return LucideIcons.fileVideo;
     case 'mp3':
     case 'wav':
-      return Icons.audio_file_rounded;
+      return LucideIcons.fileAudio;
     case 'zip':
     case 'rar':
-      return Icons.folder_zip_rounded;
+      return LucideIcons.fileArchive;
     default:
-      return Icons.insert_drive_file_rounded;
+      return LucideIcons.file;
   }
 }
 
@@ -127,7 +128,7 @@ class FileListItem extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             const Icon(
-              Icons.chevron_right_rounded,
+              LucideIcons.chevronRight,
               color: AppColors.textTertiary,
               size: 20,
             ),

@@ -1,5 +1,6 @@
 // lib/screens/settings_tab.dart
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../services/api_service.dart';
 import '../services/cloud/google_drive_service.dart';
 import '../services/online_service.dart';
@@ -192,7 +193,7 @@ class _SettingsTabState extends State<SettingsTab> {
         border: Border.all(color: AppColors.divider),
       ),
       child: ListTile(
-        leading: const Icon(Icons.password_rounded, color: AppColors.accent),
+        leading: const Icon(LucideIcons.keyRound, color: AppColors.accent),
         title: const Text(
           'Set a password',
           style: TextStyle(color: AppColors.textPrimary),
@@ -211,7 +212,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   color: AppColors.accent,
                 ),
               )
-            : const Icon(Icons.chevron_right, color: AppColors.textSecondary),
+            : const Icon(LucideIcons.chevronRight, color: AppColors.textSecondary),
         onTap: _isSettingPassword ? null : _setPassword,
       ),
     );
@@ -382,7 +383,7 @@ class _SettingsTabState extends State<SettingsTab> {
         children: [
           Row(
             children: [
-              const Icon(Icons.warning_amber_rounded, color: AppColors.accent),
+              const Icon(LucideIcons.triangleAlert, color: AppColors.accent),
               const SizedBox(width: AppSpacing.sm),
               const Text(
                 'Laptop removed from your account',
@@ -490,7 +491,7 @@ class _SettingsTabState extends State<SettingsTab> {
                               const CircleAvatar(
                                 backgroundColor: AppColors.accent,
                                 radius: 20,
-                                child: Icon(Icons.person, color: Colors.black),
+                                child: Icon(LucideIcons.user, color: Colors.black),
                               ),
                               const SizedBox(width: AppSpacing.md),
                               Column(
@@ -546,7 +547,7 @@ class _SettingsTabState extends State<SettingsTab> {
                           if (user == null)
                             TextButton.icon(
                               onPressed: _showLoginDialog,
-                              icon: const Icon(Icons.login,
+                              icon: const Icon(LucideIcons.logIn,
                                   color: AppColors.accent, size: 18),
                               label: const Text('Log In / Register',
                                   style: TextStyle(color: AppColors.accent)),
@@ -560,7 +561,7 @@ class _SettingsTabState extends State<SettingsTab> {
 
                                 _loadProfile();
                               },
-                              icon: const Icon(Icons.logout,
+                              icon: const Icon(LucideIcons.logOut,
                                   color: Colors.redAccent, size: 18),
                               label: const Text('Log Out',
                                   style: TextStyle(color: Colors.redAccent)),
@@ -605,7 +606,7 @@ class _SettingsTabState extends State<SettingsTab> {
                     border: Border.all(color: AppColors.divider),
                   ),
                   child: ListTile(
-                    leading: const Icon(Icons.dns, color: AppColors.accent),
+                    leading: const Icon(LucideIcons.server, color: AppColors.accent),
                     title: const Text('Local Server Address',
                         style: TextStyle(color: AppColors.textPrimary)),
                     subtitle: Text(serverIp,
@@ -615,7 +616,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 ),
                 ListTile(
                   leading: const Icon(
-                    Icons.folder_special_outlined,
+                    LucideIcons.folderKey,
                     color: AppColors.accent,
                   ),
                   title: const Text(
@@ -630,7 +631,7 @@ class _SettingsTabState extends State<SettingsTab> {
                     ),
                   ),
                   trailing: const Icon(
-                    Icons.chevron_right,
+                    LucideIcons.chevronRight,
                     color: AppColors.textSecondary,
                   ),
                   onTap: () {
@@ -643,7 +644,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 ),
                 ListTile(
                   leading: const Icon(
-                    Icons.devices_other_rounded,
+                    LucideIcons.monitorSmartphone,
                     color: AppColors.accent,
                   ),
                   title: const Text(
@@ -658,7 +659,7 @@ class _SettingsTabState extends State<SettingsTab> {
                     ),
                   ),
                   trailing: const Icon(
-                    Icons.chevron_right,
+                    LucideIcons.chevronRight,
                     color: AppColors.textSecondary,
                   ),
                   onTap: () {
@@ -672,7 +673,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 // F10 Phase 3.
                 ListTile(
                   leading: const Icon(
-                    Icons.cloud_outlined,
+                    LucideIcons.cloud,
                     color: AppColors.accent,
                   ),
                   title: const Text(
@@ -687,7 +688,7 @@ class _SettingsTabState extends State<SettingsTab> {
                     ),
                   ),
                   trailing: const Icon(
-                    Icons.chevron_right,
+                    LucideIcons.chevronRight,
                     color: AppColors.textSecondary,
                   ),
                   onTap: () {
@@ -901,8 +902,8 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
                 children: [
                   Icon(
                     mode == current
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_unchecked,
+                        ? LucideIcons.circleDot
+                        : LucideIcons.circle,
                     color: AppColors.accent,
                     size: 20,
                   ),
@@ -1035,7 +1036,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
       children.add(
         _card(
           ListTile(
-            leading: const Icon(Icons.power_settings_new,
+            leading: const Icon(LucideIcons.power,
                 color: AppColors.textSecondary),
             title: Text(
               _error!,
@@ -1045,7 +1046,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
               ),
             ),
             trailing: IconButton(
-              icon: const Icon(Icons.refresh, color: AppColors.accent),
+              icon: const Icon(LucideIcons.refreshCw, color: AppColors.accent),
               onPressed: () => _load(refresh: true),
             ),
           ),
@@ -1058,7 +1059,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
       children.add(
         _card(
           ListTile(
-            leading: const Icon(Icons.laptop_chromebook_outlined,
+            leading: const Icon(LucideIcons.laptop,
                 color: AppColors.accent),
             title: const Text(
               'When the lid is closed',
@@ -1083,7 +1084,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
                     ),
                   )
                 : (lidSupported
-                    ? const Icon(Icons.chevron_right,
+                    ? const Icon(LucideIcons.chevronRight,
                         color: AppColors.textSecondary)
                     : null),
             onTap: (lidSupported && !_saving) ? _chooseLidMode : null,
@@ -1096,7 +1097,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
       children.add(
         _card(
           ListTile(
-            leading: const Icon(Icons.wifi_tethering, color: AppColors.accent),
+            leading: const Icon(LucideIcons.radio, color: AppColors.accent),
             title: const Text(
               'Wake laptop over Wi-Fi',
               style: TextStyle(color: AppColors.textPrimary),
@@ -1109,7 +1110,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
               ),
             ),
             trailing: IconButton(
-              icon: const Icon(Icons.refresh, color: AppColors.textSecondary),
+              icon: const Icon(LucideIcons.refreshCw, color: AppColors.textSecondary),
               tooltip: 'Check again',
               onPressed: () => _load(refresh: true),
             ),

@@ -21,6 +21,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfx/pdfx.dart';
 import 'package:video_player/video_player.dart';
@@ -478,7 +479,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
         },
         errorBuilder: (context, error, stack) {
           return _message(
-            icon: Icons.broken_image_outlined,
+            icon: LucideIcons.imageOff,
             title: 'Could not load this image',
             body: 'Your laptop did not send a preview.',
             offerDownload: true,
@@ -540,7 +541,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
               ),
               padding: const EdgeInsets.all(14),
               child: const Icon(
-                Icons.play_arrow_rounded,
+                LucideIcons.play,
                 color: Colors.white,
                 size: 40,
               ),
@@ -618,7 +619,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
 
   Widget _buildBlocked() {
     return _message(
-      icon: Icons.workspace_premium_outlined,
+      icon: LucideIcons.badgeCheck,
       title: 'Premium required',
       body: 'Video playback is part of Premium. '
           'Basic includes images, PDFs and text files.',
@@ -637,7 +638,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
 
   Widget _buildFailed() {
     return _message(
-      icon: Icons.error_outline,
+      icon: LucideIcons.circleAlert,
       title: 'Could not open this file',
       body: _failureMessage ??
           'Your laptop did not send a preview. '
@@ -650,7 +651,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     // No in-app viewer for this type. Rather than a dead end, say
     // so and offer the operation that DOES work.
     return _message(
-      icon: Icons.insert_drive_file_outlined,
+      icon: LucideIcons.file,
       title: 'No preview for this file type',
       body: 'You can download this file instead.',
       offerDownload: true,
@@ -707,7 +708,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
               style: TextButton.styleFrom(
                 foregroundColor: AppColors.accent,
               ),
-              icon: const Icon(Icons.download_rounded),
+              icon: const Icon(LucideIcons.download),
               label: const Text('Download instead'),
             ),
           ],

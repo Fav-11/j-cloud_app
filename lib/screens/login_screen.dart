@@ -1,6 +1,8 @@
 // lib/screens/login_screen.dart
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../widgets/brand_icon.dart';
 import '../services/api_service.dart';
 import '../services/cloud/google_drive_service.dart';
 import '../theme/app_colors.dart';
@@ -231,7 +233,7 @@ class _LoginScreenState extends State<LoginScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Icon(
-                  Icons.cloud_circle,
+                  LucideIcons.cloud,
                   size: 80,
                   color: AppColors.accent,
                 ),
@@ -286,7 +288,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Username',
                       prefixIcon: Icon(
-                        Icons.person_outline,
+                        LucideIcons.user,
                         color: AppColors.textSecondary,
                       ),
                     ),
@@ -302,7 +304,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   decoration: const InputDecoration(
                     labelText: 'Email Address',
                     prefixIcon: Icon(
-                      Icons.email_outlined,
+                      LucideIcons.mail,
                       color: AppColors.textSecondary,
                     ),
                   ),
@@ -317,7 +319,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   decoration: const InputDecoration(
                     labelText: 'Password',
                     prefixIcon: Icon(
-                      Icons.lock_outline,
+                      LucideIcons.lock,
                       color: AppColors.textSecondary,
                     ),
                   ),
@@ -342,10 +344,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 const SizedBox(height: AppSpacing.md),
                 OutlinedButton.icon(
                   onPressed: _isLoading ? null : _continueWithGoogle,
-                  icon: const Icon(
-                    Icons.account_circle_outlined,
-                    color: AppColors.accent,
-                  ),
+                  icon: const BrandIcon(brand: AppBrand.google),
                   label: const Text(
                     'CONTINUE WITH GOOGLE',
                     style: TextStyle(color: AppColors.textPrimary),
@@ -444,7 +443,7 @@ class _LinkGoogleDialogState extends State<_LinkGoogleDialog> {
             decoration: const InputDecoration(
               labelText: 'My Cloud password',
               prefixIcon: Icon(
-                Icons.lock_outline,
+                LucideIcons.lock,
                 color: AppColors.textSecondary,
               ),
             ),

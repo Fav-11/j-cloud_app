@@ -1,6 +1,7 @@
 // lib/screens/home_tab.dart
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/api_result.dart';
 import '../models/app_file.dart';
 import '../services/api_service.dart';
@@ -92,7 +93,7 @@ class _HomeTabState extends State<HomeTab> {
                 ),
               )
             : const Icon(
-                Icons.power_settings_new,
+                LucideIcons.power,
                 color: AppColors.accent,
                 size: 16,
               ),
@@ -216,7 +217,11 @@ class _HomeTabState extends State<HomeTab> {
 
     return Row(
       children: [
-        Icon(Icons.circle, color: color, size: 7),
+        Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
         const SizedBox(width: 6),
         Text(
           shortLabel,
@@ -262,7 +267,7 @@ class _HomeTabState extends State<HomeTab> {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: const Icon(
-                        Icons.cloud_rounded,
+                        LucideIcons.cloud,
                         color: Colors.black,
                         size: 22,
                       ),
@@ -348,7 +353,7 @@ class _HomeTabState extends State<HomeTab> {
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: const Icon(
-                              Icons.computer_rounded,
+                              LucideIcons.monitor,
                               color: AppColors.accent,
                               size: 23,
                             ),
@@ -380,7 +385,7 @@ class _HomeTabState extends State<HomeTab> {
                             ),
                           ),
                           const Icon(
-                            Icons.chevron_right_rounded,
+                            LucideIcons.chevronRight,
                             color: AppColors.textTertiary,
                           ),
                         ],
@@ -459,7 +464,7 @@ class _HomeTabState extends State<HomeTab> {
                             ),
                           ),
                           Icon(
-                            Icons.chevron_right_rounded,
+                            LucideIcons.chevronRight,
                             color: AppColors.accent,
                             size: 17,
                           ),
@@ -480,22 +485,22 @@ class _HomeTabState extends State<HomeTab> {
                   childAspectRatio: 1.55,
                   children: [
                     _QuickAccessCard(
-                      icon: Icons.description_outlined,
+                      icon: LucideIcons.fileText,
                       title: 'Documents',
                       onTap: () => _openCategory('Documents'),
                     ),
                     _QuickAccessCard(
-                      icon: Icons.image_outlined,
+                      icon: LucideIcons.image,
                       title: 'Pictures',
                       onTap: () => _openCategory('Pictures'),
                     ),
                     _QuickAccessCard(
-                      icon: Icons.video_library_outlined,
+                      icon: LucideIcons.video,
                       title: 'Videos',
                       onTap: () => _openCategory('Videos'),
                     ),
                     _QuickAccessCard(
-                      icon: Icons.folder_outlined,
+                      icon: LucideIcons.folder,
                       title: 'Other files',
                       onTap: () => _openCategory('Other files'),
                     ),
@@ -535,7 +540,7 @@ class _HomeTabState extends State<HomeTab> {
                             ),
                           ),
                           Icon(
-                            Icons.chevron_right_rounded,
+                            LucideIcons.chevronRight,
                             color: AppColors.accent,
                             size: 17,
                           ),
@@ -657,7 +662,7 @@ class _HomeTabState extends State<HomeTab> {
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: const Icon(
-                          Icons.lock_outline_rounded,
+                          LucideIcons.lock,
                           color: AppColors.accent,
                           size: 20,
                         ),

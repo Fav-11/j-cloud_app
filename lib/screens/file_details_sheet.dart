@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../widgets/brand_icon.dart';
 import '../models/app_file.dart';
 import '../services/api_service.dart';
 import '../services/transfer_manager.dart';
@@ -70,7 +72,7 @@ void showFileDetailsSheet(
               const Divider(color: AppColors.divider),
               ListTile(
                 leading: const Icon(
-                  Icons.visibility_outlined,
+                  LucideIcons.eye,
                   color: AppColors.textPrimary,
                 ),
                 title: const Text(
@@ -88,7 +90,7 @@ void showFileDetailsSheet(
               ),
               ListTile(
                 leading: const Icon(
-                  Icons.download_rounded,
+                  LucideIcons.download,
                   color: AppColors.textPrimary,
                 ),
                 title: const Text(
@@ -133,10 +135,7 @@ void showFileDetailsSheet(
               // The phone-storage download above is unchanged.
               if (!file.isFolder)
                 ListTile(
-                  leading: const Icon(
-                    Icons.cloud_upload_outlined,
-                    color: AppColors.textPrimary,
-                  ),
+                  leading: const BrandIcon(brand: AppBrand.oneDrive),
                   title: const Text(
                     'Save to OneDrive',
                     style: TextStyle(color: AppColors.textPrimary),
@@ -156,10 +155,7 @@ void showFileDetailsSheet(
               // F10 Phase 2: same, to the user's Google Drive (J-Cloud folder).
               if (!file.isFolder)
                 ListTile(
-                  leading: const Icon(
-                    Icons.add_to_drive_outlined,
-                    color: AppColors.textPrimary,
-                  ),
+                  leading: const BrandIcon(brand: AppBrand.googleDrive),
                   title: const Text(
                     'Save to Google Drive',
                     style: TextStyle(color: AppColors.textPrimary),
@@ -181,7 +177,7 @@ void showFileDetailsSheet(
               if (!file.isFolder)
                 ListTile(
                   leading: const Icon(
-                    Icons.share_outlined,
+                    LucideIcons.share2,
                     color: AppColors.textPrimary,
                   ),
                   title: const Text(
@@ -203,7 +199,7 @@ void showFileDetailsSheet(
               if (!file.isFolder)
                 ListTile(
                   leading: const Icon(
-                    Icons.save_alt_rounded,
+                    LucideIcons.download,
                     color: AppColors.textPrimary,
                   ),
                   title: const Text(
@@ -223,7 +219,7 @@ void showFileDetailsSheet(
                   },
                 ),
               ListTile(
-                leading: const Icon(Icons.drive_file_rename_outline_rounded,
+                leading: const Icon(LucideIcons.pencil,
                     color: AppColors.textPrimary),
                 title: const Text('Rename',
                     style: TextStyle(color: AppColors.textPrimary)),
@@ -233,7 +229,7 @@ void showFileDetailsSheet(
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.delete_outline_rounded,
+                leading: const Icon(LucideIcons.trash2,
                     color: AppColors.danger),
                 title: const Text('Delete File',
                     style: TextStyle(color: AppColors.danger)),

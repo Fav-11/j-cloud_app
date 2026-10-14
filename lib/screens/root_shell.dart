@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../services/api_service.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
@@ -80,7 +81,7 @@ class _RootShellState extends State<RootShell> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.cloud_off_rounded, color: AppColors.danger),
+          const Icon(LucideIcons.cloudOff, color: AppColors.danger),
           const SizedBox(width: AppSpacing.sm),
           const Expanded(
             child: Text(
@@ -119,7 +120,7 @@ class _RootShellState extends State<RootShell> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.laptop_mac_rounded, color: AppColors.accent),
+          const Icon(LucideIcons.laptop, color: AppColors.accent),
           const SizedBox(width: AppSpacing.sm),
           const Expanded(
             child: Text(
@@ -148,7 +149,7 @@ class _RootShellState extends State<RootShell> {
           IconButton(
             tooltip: 'Dismiss',
             icon: const Icon(
-              Icons.close_rounded,
+              LucideIcons.x,
               color: AppColors.textSecondary,
               size: 18,
             ),
@@ -216,19 +217,19 @@ class _RootShellState extends State<RootShell> {
         },
         items: const [
           BottomNavigationBarItem(
-            icon: Icon(Icons.grid_view_rounded),
+            icon: Icon(LucideIcons.layoutGrid),
             label: 'Home',
           ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.folder_outlined),
+            icon: Icon(LucideIcons.folder),
             label: 'Files',
           ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.swap_vert_rounded),
+            icon: Icon(LucideIcons.arrowUpDown),
             label: 'Transfers',
           ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.settings_outlined),
+            icon: Icon(LucideIcons.settings),
             label: 'Settings',
           ),
         ],
