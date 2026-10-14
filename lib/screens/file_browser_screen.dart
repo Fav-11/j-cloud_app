@@ -35,6 +35,9 @@ class FileBrowserScreen extends StatefulWidget {
 /// How the file list is ordered (client-side).
 enum _FileSort { name, modified, size }
 
+/// Choices previously squeezed beside the search field.
+enum _BrowserOption { name, modified, size, direction, view }
+
 class _FileBrowserScreenState extends State<FileBrowserScreen> {
   // Uploads AND downloads both run through the TransferManager queue,
   // so every transfer appears in the Transfers screen with live
@@ -453,130 +456,195 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   // CONTROLS BAR (search + sort + view toggle)
   // ------------------------------------------------------------
 
+  Future<void> _showBrowserOptions() async {
+    FocusScope.of(context).unfocus();
+    final reduceMotion = MediaQuery.of(context).disableAnimations;
+    final picked = await showGeneralDialog<_BrowserOption>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close file options',
+      barrierColor: Colors.black54,
+      transitionDuration: Duration(milliseconds: reduceMotion ? 0 : 350),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        Widget option(_BrowserOption value, IconData icon, String title,
+            {bool selected = false}) {
+          return ListTile(
+            leading: Icon(icon, color: AppColors.accent),
+            title: Text(
+              title,
+              style: TextStyle(
+                color: selected ? AppColors.accent : AppColors.textPrimary,
+              ),
+            ),
+            trailing: selected
+                ? const Icon(LucideIcons.check, color: AppColors.accent, size: 18)
+                : null,
+            onTap: () => Navigator.of(dialogContext).pop(value),
+          );
+        }
+
+        return SafeArea(
+          child: Align(
+            alignment: Alignment.topRight,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 80, 24, 24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 360,
+                  maxHeight: MediaQuery.of(dialogContext).size.height * 0.65,
+                ),
+                child: Material(
+                  color: AppColors.surface,
+                  elevation: 12,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    side: const BorderSide(color: AppColors.accent),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.all(AppSpacing.md),
+                          child: Text(
+                            'File options',
+                            style: TextStyle(
+                              color: AppColors.accent,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        option(_BrowserOption.name, LucideIcons.fileText,
+                            'Sort by name', selected: _sort == _FileSort.name),
+                        option(_BrowserOption.modified, LucideIcons.calendar,
+                            'Sort by date modified',
+                            selected: _sort == _FileSort.modified),
+                        option(_BrowserOption.size, LucideIcons.hardDrive,
+                            'Sort by size', selected: _sort == _FileSort.size),
+                        const Divider(height: 1, color: AppColors.divider),
+                        option(
+                          _BrowserOption.direction,
+                          _sortAscending ? LucideIcons.arrowDown : LucideIcons.arrowUp,
+                          _sortAscending ? 'Switch to descending' : 'Switch to ascending',
+                        ),
+                        option(
+                          _BrowserOption.view,
+                          _gridView ? LucideIcons.list : LucideIcons.layoutGrid,
+                          _gridView ? 'Switch to list view' : 'Switch to grid view',
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (context, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, -0.12),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+    if (!mounted || picked == null) return;
+    setState(() {
+      switch (picked) {
+        case _BrowserOption.name:
+        case _BrowserOption.modified:
+        case _BrowserOption.size:
+          final selected = picked == _BrowserOption.name
+              ? _FileSort.name
+              : picked == _BrowserOption.modified
+                  ? _FileSort.modified
+                  : _FileSort.size;
+          if (_sort == selected) {
+            _sortAscending = !_sortAscending;
+          } else {
+            _sort = selected;
+            _sortAscending = true;
+          }
+          break;
+        case _BrowserOption.direction:
+          _sortAscending = !_sortAscending;
+          break;
+        case _BrowserOption.view:
+          _gridView = !_gridView;
+          break;
+      }
+    });
+    _afterControlsChanged();
+  }
+
   Widget _buildControlsBar() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
-        AppSpacing.xl,
-        0,
-        AppSpacing.xl,
-        AppSpacing.sm,
+        AppSpacing.xl, 0, AppSpacing.xl, AppSpacing.md,
       ),
-      child: Column(
-        children: [
-          Row(
+      child: TextField(
+        controller: _searchController,
+        onChanged: (v) {
+          setState(() => _searchQuery = v);
+          _afterControlsChanged();
+        },
+        style: const TextStyle(color: AppColors.textPrimary, fontSize: 14),
+        decoration: InputDecoration(
+          hintText: 'Search files',
+          filled: true,
+          fillColor: AppColors.surface,
+          prefixIcon: const Icon(
+            LucideIcons.search, color: AppColors.accent, size: 20,
+          ),
+          suffixIcon: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchController,
-                  onChanged: (v) {
-                    setState(() => _searchQuery = v);
-                    _afterControlsChanged();
+              if (_searchQuery.isNotEmpty)
+                IconButton(
+                  tooltip: 'Clear search',
+                  icon: const Icon(LucideIcons.x,
+                      color: AppColors.textTertiary, size: 18),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _searchQuery = '');
                   },
-                  style: const TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 14,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: 'Search files',
-                    prefixIcon: const Icon(
-                      LucideIcons.search,
-                      color: AppColors.textTertiary,
-                      size: 20,
-                    ),
-                    suffixIcon: _searchQuery.isEmpty
-                        ? null
-                        : IconButton(
-                            icon: const Icon(
-                              LucideIcons.x,
-                              color: AppColors.textTertiary,
-                              size: 18,
-                            ),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() => _searchQuery = '');
-                            },
-                          ),
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      vertical: 10,
-                      horizontal: 12,
-                    ),
-                  ),
                 ),
-              ),
-
-              const SizedBox(width: 8),
-
-              // Sort menu
-              PopupMenuButton<_FileSort>(
-                color: AppColors.surface,
-                icon: const Icon(
-                  LucideIcons.listFilter,
-                  color: AppColors.textSecondary,
-                ),
-                onSelected: (value) {
-                  setState(() {
-                    if (_sort == value) {
-                      _sortAscending = !_sortAscending;
-                    } else {
-                      _sort = value;
-                      _sortAscending = true;
-                    }
-                  });
-                  _afterControlsChanged();
-                },
-                itemBuilder: (context) => const [
-                  PopupMenuItem(
-                    value: _FileSort.name,
-                    child: Text(
-                      'Name',
-                      style: TextStyle(color: AppColors.textPrimary),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: _FileSort.modified,
-                    child: Text(
-                      'Date modified',
-                      style: TextStyle(color: AppColors.textPrimary),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: _FileSort.size,
-                    child: Text(
-                      'Size',
-                      style: TextStyle(color: AppColors.textPrimary),
-                    ),
-                  ),
-                ],
-              ),
-
-              // Direction toggle
               IconButton(
-                tooltip: _sortAscending ? 'Ascending' : 'Descending',
-                icon: Icon(
-                  _sortAscending
-                      ? LucideIcons.arrowUp
-                      : LucideIcons.arrowDown,
-                  color: AppColors.textSecondary,
-                ),
-                onPressed: () {
-                  setState(() => _sortAscending = !_sortAscending);
-                  _afterControlsChanged();
-                },
-              ),
-
-              // Grid / list toggle
-              IconButton(
-                tooltip: _gridView ? 'List view' : 'Grid view',
-                icon: Icon(
-                  _gridView ? LucideIcons.list : LucideIcons.layoutGrid,
-                  color: AppColors.textSecondary,
-                ),
-                onPressed: () => setState(() => _gridView = !_gridView),
+                tooltip: 'File options',
+                icon: const Icon(LucideIcons.ellipsisVertical,
+                    color: AppColors.accent, size: 22),
+                onPressed: _showBrowserOptions,
               ),
             ],
           ),
-        ],
+          contentPadding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            borderSide: const BorderSide(color: AppColors.divider),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            borderSide: const BorderSide(color: AppColors.divider),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            borderSide: const BorderSide(color: AppColors.accent),
+          ),
+        ),
       ),
     );
   }
@@ -799,6 +867,40 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
+      // The root shell already owns the safe-area inset for embedded tabs.
+      // Standalone folder routes reserve the phone status bar themselves.
+      appBar: AppBar(
+        primary: !widget.embedded,
+        automaticallyImplyLeading: false,
+        backgroundColor: AppColors.background,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        leading: widget.embedded
+            ? null
+            : IconButton(
+                tooltip: 'Back',
+                icon: const Icon(LucideIcons.arrowLeft, color: AppColors.accent),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+        title: Tooltip(
+          message: widget.embedded ? 'Files' : widget.displayName,
+          child: Text(
+            widget.embedded ? 'Files' : widget.displayName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+              fontSize: 20,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(72),
+          child: _buildControlsBar(),
+        ),
+      ),
       floatingActionButton: ValueListenableBuilder<List<TransferTask>>(
         valueListenable: TransferManager.instance.tasks,
         builder: (context, transfers, _) {
@@ -858,55 +960,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                   },
                   color: AppColors.accent,
                   child: CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
                     slivers: [
-                      // Header
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(
-                            AppSpacing.xl,
-                            AppSpacing.md,
-                            AppSpacing.xl,
-                            0,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  if (!widget.embedded)
-                                    IconButton(
-                                      onPressed: () {
-                                        Navigator.of(context).pop();
-                                      },
-                                      icon: const Icon(
-                                        LucideIcons.arrowLeft,
-                                      ),
-                                    ),
-                                  Expanded(
-                                    child: Text(
-                                      widget.embedded
-                                          ? 'Files'
-                                          : widget.displayName,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .headlineMedium,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(
-                                height: AppSpacing.lg,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                      // Search / sort / view controls
-                      SliverToBoxAdapter(
-                        child: _buildControlsBar(),
-                      ),
-
                       // Empty state (after search filtering)
                       // Failure state. Must be checked BEFORE the empty
                       // state: a refused or unreachable directory is not

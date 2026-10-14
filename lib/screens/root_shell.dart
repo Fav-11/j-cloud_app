@@ -7,7 +7,7 @@ import '../services/api_service.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
-import 'file_browser_screen.dart';
+import 'allowed_folder_browser.dart';
 import 'home_tab.dart';
 import 'pairing_screen.dart';
 import 'settings_tab.dart';
@@ -37,16 +37,19 @@ class _RootShellState extends State<RootShell> {
   /// Dismissed locally so the prompt can be closed without re-login.
   bool _pairPromptDismissed = false;
 
-  final List<Widget> _tabs = const [
-    HomeTab(),
-    FileBrowserScreen(embedded: true),
-    TransfersScreen(),
-    SettingsTab(),
-  ];
+  final GlobalKey<AllowedFolderBrowserState> _foldersKey =
+      GlobalKey<AllowedFolderBrowserState>();
+  late final List<Widget> _tabs;
 
   @override
   void initState() {
     super.initState();
+    _tabs = [
+      const HomeTab(),
+      AllowedFolderBrowser(key: _foldersKey),
+      const TransfersScreen(),
+      const SettingsTab(),
+    ];
     // F10 Phase 3: at app start, show cloud saves the laptop is still
     // working on or that finished while the app was closed.
     unawaited(TransferManager.instance.restoreCloudSaves());
@@ -209,6 +212,9 @@ class _RootShellState extends State<RootShell> {
         selectedItemColor: AppColors.accent,
         unselectedItemColor: AppColors.textTertiary,
         onTap: (index) {
+          if (index == 1) {
+            _foldersKey.currentState?.refresh();
+          }
           // F10 Phase 3: refresh cloud saves when Transfers is opened.
           if (index == 2) {
             unawaited(TransferManager.instance.restoreCloudSaves());
