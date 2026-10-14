@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "29806666481",
+    "project_id": "j-cloud-app",
+    "storage_bucket": "j-cloud-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:29806666481:android:86d00e264d041916aabf50",
+        "android_client_info": {
+          "package_name": "com.jcloud.mycloud"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCNH7eOPY2n7Iq6sfJUxVROww_Zs5b9yTc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

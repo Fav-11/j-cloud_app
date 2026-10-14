@@ -10,6 +10,7 @@ import 'subscription_screen.dart';
 import 'allowed_folders_screen.dart';
 import 'devices_screen.dart';
 import 'connected_accounts_screen.dart';
+import 'notification_settings_screen.dart';
 
 class SettingsTab extends StatefulWidget {
   const SettingsTab({super.key});
@@ -588,6 +589,20 @@ class _SettingsTabState extends State<SettingsTab> {
                 if (user != null && _authMethods?['has_password'] == false)
                   _buildSetPasswordTile(),
                 const SizedBox(height: AppSpacing.xxl),
+
+                ListTile(
+                  leading: const Icon(LucideIcons.bell, color: AppColors.accent),
+                  title: const Text('Notifications'),
+                  subtitle: const Text('Transfer completion and laptop connection alerts'),
+                  trailing: const Icon(LucideIcons.chevronRight,
+                      color: AppColors.textSecondary),
+                  onTap: () {
+                    Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => const NotificationSettingsScreen(),
+                    ));
+                  },
+                ),
+                const SizedBox(height: AppSpacing.md),
 
                 // Server Configuration Section
                 const Text(

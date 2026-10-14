@@ -281,6 +281,14 @@ class ApiService {
   static String? _remoteAddress;
   static String _connectionMode = 'offline';
 
+  // Item 3A: observability only, never an authorization source.
+  static final ValueNotifier<int> notificationConnectionChecks =
+      ValueNotifier<int>(0);
+  static final ValueNotifier<int> notificationSessionChanges =
+      ValueNotifier<int>(0);
+  static bool get hasLaptopToken =>
+      _localToken != null && _localToken!.isNotEmpty;
+
   static const String _savedLocalAddressKey = 'saved_local_address';
 
   static String get connectionMode => _connectionMode;
@@ -644,6 +652,7 @@ class ApiService {
   // ------------------------------------------------------------
 
   static Future<bool> resolveActiveUrl() async {
+    try {
     if (kDebugMode) {
       print('================================');
       print(
@@ -826,6 +835,10 @@ class ApiService {
     }
 
     return false;
+    } finally {
+      // Observability only: preserve every existing return and check.
+      notificationConnectionChecks.value++;
+    }
   }
 
   // ------------------------------------------------------------
@@ -1236,6 +1249,8 @@ class ApiService {
 
     _remoteAddress = null;
     _connectionMode = 'offline';
+    // Invalidate queued alerts before awaiting credential cleanup.
+    notificationSessionChanges.value++;
 
     final prefs = await SharedPreferences.getInstance();
 
@@ -3008,6 +3023,35 @@ class ApiService {
   // SYSTEM INFO
   // ------------------------------------------------------------
 
+  /// Item 3A: read-only observation; never changes credentials or opens pairing.
+  /// A private client is closed on timeout so probes do not accumulate sockets.
+  static Future<ApiResult<Map<String, dynamic>>>
+      fetchNotificationConnectionResult() async {
+    final client = http.Client();
+    try {
+      final res = await client.get(
+        Uri.parse('$_baseUrl/api/v1/system/info'),
+        headers: _authHeaders(),
+      ).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          return ApiResult<Map<String, dynamic>>.success(decoded);
+        }
+        return ApiResult<Map<String, dynamic>>.error(
+          FailureKind.malformedResponse,
+          defaultMessageFor(FailureKind.malformedResponse),
+          scope: ApiScope.laptop,
+        );
+      }
+      return ApiResult<Map<String, dynamic>>.failure(_failureFromResponse(res));
+    } catch (e) {
+      return ApiResult<Map<String, dynamic>>.failure(_failureFromException(e));
+    } finally {
+      client.close();
+    }
+  }
+
   static Future<ApiResult<Map<String, dynamic>>> fetchSystemInfoResult() async {
     try {
       final res = await http.get(
@@ -4160,6 +4204,7 @@ class ApiService {
 
         _baseUrl = base;
         _connectionMode = 'local';
+        notificationConnectionChecks.value++;
 
         cancelSecurePairing();
 

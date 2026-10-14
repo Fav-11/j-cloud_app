@@ -34,11 +34,16 @@ class TransferTask {
     required this.status,
     this.cloudProvider,
     this.destinationLabel,
+    this.notifyCompletion = true,
   });
 
   final String id;
   final TransferDirection direction;
   final String fileName;
+
+  /// Item 3A: history restored from the laptop is not a new local event.
+  /// Server-origin background/restored alerts belong to the next push batch.
+  final bool notifyCompletion;
 
   /// F10. Set only for a cloud save: 'onedrive' (later 'google_drive').
   /// The laptop sends the bytes to the cloud; the phone only follows the

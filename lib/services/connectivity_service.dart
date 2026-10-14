@@ -84,6 +84,9 @@ class ConnectivityService with WidgetsBindingObserver {
 
   bool _started = false;
 
+  /// Item 3A: interface availability is not proof of laptop reachability.
+  bool phoneNetworkAvailable = true;
+
   /// Guards against overlapping resolutions. A resolve is a
   /// multi-step network operation (saved address, then LAN sweep,
   /// then remote) and can take seconds. Without this, a resume event
@@ -184,6 +187,10 @@ class ConnectivityService with WidgetsBindingObserver {
         if (_sameNetwork(results)) return;
 
         _lastNetwork = results;
+        phoneNetworkAvailable = results.isNotEmpty &&
+            results.any((r) => r != ConnectivityResult.none);
+        // Cancel pending notification debounce promptly during handover.
+        ApiService.notificationConnectionChecks.value++;
 
         // Losing every transport means resolution cannot succeed;
         // stop probing until something comes back, so we do not

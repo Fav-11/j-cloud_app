@@ -9,6 +9,7 @@ import 'theme/app_colors.dart';
 import 'screens/connection_screen.dart';
 import 'services/connectivity_service.dart';
 import 'services/laptop_trust.dart';
+import 'services/notification_service.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -92,6 +93,8 @@ Future<void> main() async {
     );
   };
 
+  // Notifications are optional. Initialization never changes account/pairing.
+  await NotificationService.instance.start();
   ConnectivityService.instance.start();
   runApp(
     const MyCloudApp(),

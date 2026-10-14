@@ -670,6 +670,7 @@ class TransferManager {
           status: TransferStatus.running,
           cloudProvider: provider,
           destinationLabel: label,
+          notifyCompletion: false,
         );
         task.cloudJobId = jobId;
         if (job.totalBytes > 0) task.totalBytes = job.totalBytes;
