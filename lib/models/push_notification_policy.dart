@@ -32,5 +32,12 @@ class PushNotificationPolicy {
   // Generic, amount-free text per claimed event. Unknown events are not shown.
   static const eventText = {
     'payment_success': 'Your payment was confirmed. Open My Cloud to see your plan.',
+    'cloud_save_done': 'Your cloud save finished. Open My Cloud to see it.',
+    'cloud_save_failed': "A cloud save didn't finish. Open My Cloud to check.",
   };
+
+  // B2c: cloud-save events follow the transfer-alert setting and are skipped
+  // while the app is open, because the local Stage A alert already shows them.
+  static bool isCloudSaveEvent(Object? event) =>
+      event == 'cloud_save_done' || event == 'cloud_save_failed';
 }
