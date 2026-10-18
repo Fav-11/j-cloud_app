@@ -32,6 +32,7 @@ class PushNotificationPolicy {
   // Generic, amount-free text per claimed event. Unknown events are not shown.
   static const eventText = {
     'payment_success': 'Your payment was confirmed. Open My Cloud to see your plan.',
+    'payment_review': "Payment received, but it's being reviewed.",
     'cloud_save_done': 'Your cloud save finished. Open My Cloud to see it.',
     'cloud_save_failed': "A cloud save didn't finish. Open My Cloud to check.",
     'laptop_offline': "Your laptop hasn't checked in for 15 minutes. Files on it may be unavailable.",
