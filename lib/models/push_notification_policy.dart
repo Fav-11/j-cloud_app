@@ -34,10 +34,17 @@ class PushNotificationPolicy {
     'payment_success': 'Your payment was confirmed. Open My Cloud to see your plan.',
     'cloud_save_done': 'Your cloud save finished. Open My Cloud to see it.',
     'cloud_save_failed': "A cloud save didn't finish. Open My Cloud to check.",
+    'laptop_offline': "Your laptop hasn't checked in for 15 minutes. Files on it may be unavailable.",
+    'laptop_online': 'Your laptop is back online.',
   };
 
   // B2c: cloud-save events follow the transfer-alert setting and are skipped
   // while the app is open, because the local Stage A alert already shows them.
   static bool isCloudSaveEvent(Object? event) =>
       event == 'cloud_save_done' || event == 'cloud_save_failed';
+
+  // B2d: laptop online/offline events follow the connection-alert setting and
+  // are skipped while the app is open (the in-app connection alert covers it).
+  static bool isLaptopEvent(Object? event) =>
+      event == 'laptop_offline' || event == 'laptop_online';
 }

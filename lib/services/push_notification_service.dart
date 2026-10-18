@@ -23,6 +23,7 @@ const _pushBarrier = 'jcloud_push_local_barrier_v1';
 const _pushNoticeId = 50001;
 const _eventNoticeId = 50002; // B2b account events (payments)
 const _cloudSaveNoticeId = 50003; // B2c cloud-save outcomes
+const _laptopNoticeId = 50004; // B2d laptop offline / back online
 const _store = FlutterSecureStorage();
 String _randomOpaque() => base64Url.encode(List<int>.generate(
     32, (_) => Random.secure().nextInt(256))).replaceAll('=', '');
@@ -135,6 +136,14 @@ Future<void> _receiveTest(RemoteMessage message, {int? foregroundEpoch}) async {
       await prefs.reload();
       if (prefs.getBool('notifications_transfers_v1') == false) return;
     }
+    final laptop = isEvent && PushNotificationPolicy.isLaptopEvent(eventKind);
+    if (laptop) {
+      // App open: the in-app laptop connection alert covers this.
+      if (foregroundEpoch != null) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      if (prefs.getBool('notifications_connections_v1') == false) return;
+    }
     final initialized = await plugin.initialize(const InitializationSettings(
       android: AndroidInitializationSettings('ic_jcloud_notification')));
     final android = plugin.resolvePlatformSpecificImplementation<
@@ -155,6 +164,23 @@ Future<void> _receiveTest(RemoteMessage message, {int? foregroundEpoch}) async {
           priority: Priority.high, visibility: NotificationVisibility.private)));
       if (!currentEpoch() || !await _stillCurrent(reg)) {
         await plugin.cancel(_cloudSaveNoticeId);
+      }
+      return;
+    }
+    if (laptop) {
+      await android?.createNotificationChannel(const AndroidNotificationChannel(
+        'jcloud_connection_v1', 'Laptop connection',
+        description: 'Confirmed changes in usable laptop access',
+        importance: Importance.defaultImportance));
+      if (!currentEpoch() || !await _stillCurrent(reg)) return;
+      // One id for both kinds: "back online" replaces the "offline" notice.
+      await plugin.show(_laptopNoticeId, 'My Cloud', eventText,
+        const NotificationDetails(android: AndroidNotificationDetails(
+          'jcloud_connection_v1', 'Laptop connection',
+          icon: 'ic_jcloud_notification', importance: Importance.defaultImportance,
+          priority: Priority.defaultPriority, visibility: NotificationVisibility.private)));
+      if (!currentEpoch() || !await _stillCurrent(reg)) {
+        await plugin.cancel(_laptopNoticeId);
       }
       return;
     }
@@ -269,6 +295,7 @@ class PushNotificationService extends ChangeNotifier {
     try { await FlutterLocalNotificationsPlugin().cancel(_pushNoticeId); } catch (_) {}
     try { await FlutterLocalNotificationsPlugin().cancel(_eventNoticeId); } catch (_) {}
     try { await FlutterLocalNotificationsPlugin().cancel(_cloudSaveNoticeId); } catch (_) {}
+    try { await FlutterLocalNotificationsPlugin().cancel(_laptopNoticeId); } catch (_) {}
     try {
       await FirebaseMessaging.instance.setAutoInitEnabled(false)
           .timeout(const Duration(seconds: 2));
