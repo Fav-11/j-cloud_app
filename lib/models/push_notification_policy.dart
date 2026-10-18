@@ -21,4 +21,16 @@ class PushNotificationPolicy {
       reg['confirmed'] == true && opaque(reg['id']) && opaque(reg['guard']) &&
       data.length == 3 && data['kind'] == 'jcloud_b1_test' &&
       data['registration_id'] == reg['id'] && opaque(data['event_id']);
+
+  // B2b: generic account event. The payload never names the event; the app
+  // learns it only from the authenticated claim response.
+  static bool acceptsEvent(Map<String, dynamic> data, Map<String, dynamic> reg) =>
+      reg['confirmed'] == true && opaque(reg['id']) && opaque(reg['guard']) &&
+      data.length == 3 && data['kind'] == 'jcloud_event' &&
+      data['registration_id'] == reg['id'] && opaque(data['event_id']);
+
+  // Generic, amount-free text per claimed event. Unknown events are not shown.
+  static const eventText = {
+    'payment_success': 'Your payment was confirmed. Open My Cloud to see your plan.',
+  };
 }

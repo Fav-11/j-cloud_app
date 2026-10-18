@@ -21,6 +21,7 @@ const _pushKey = 'jcloud_push_registration_v1';
 const _pushOptIn = 'jcloud_push_enabled_v1';
 const _pushBarrier = 'jcloud_push_local_barrier_v1';
 const _pushNoticeId = 50001;
+const _eventNoticeId = 50002; // B2b account events (payments)
 const _store = FlutterSecureStorage();
 String _randomOpaque() => base64Url.encode(List<int>.generate(
     32, (_) => Random.secure().nextInt(256))).replaceAll('=', '');
@@ -82,10 +83,10 @@ Future<void> _receiveTest(RemoteMessage message, {int? foregroundEpoch}) async {
   try {
     if (message.notification != null) return;
     final reg = await _registration();
-    if (!currentEpoch() || reg == null || !await _stillCurrent(reg) ||
-        !PushNotificationPolicy.accepts(message.data, reg)) {
-      return;
-    }
+    if (!currentEpoch() || reg == null || !await _stillCurrent(reg)) return;
+    final isTest = PushNotificationPolicy.accepts(message.data, reg);
+    final isEvent = !isTest && PushNotificationPolicy.acceptsEvent(message.data, reg);
+    if (!isTest && !isEvent) return;
     final access = await _store.read(key: 'online_auth_token');
     final refresh = await _store.read(key: 'phone_refresh_token');
     if (access == null || refresh == null) return;
@@ -93,6 +94,7 @@ Future<void> _receiveTest(RemoteMessage message, {int? foregroundEpoch}) async {
     // the test; reopening the app restores its normal refresh lifecycle.
     final client = http.Client();
     bool permitted = false;
+    String? eventText;
     try {
       final request = http.Request('POST', Uri.parse(
           '${reg['base']}/api/v1/notifications/b1/claim'))
@@ -108,6 +110,14 @@ Future<void> _receiveTest(RemoteMessage message, {int? foregroundEpoch}) async {
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         permitted = body is Map && body['display'] == true;
+        if (permitted && isEvent) {
+          // Text comes only from the server-validated claim, never the payload.
+          final event = body['event'];
+          eventText = event is String ? PushNotificationPolicy.eventText[event] : null;
+          permitted = eventText != null;
+        } else if (permitted && body.containsKey('event')) {
+          permitted = false; // a test push must never display event text
+        }
       }
     } finally {
       client.close();
@@ -118,6 +128,21 @@ Future<void> _receiveTest(RemoteMessage message, {int? foregroundEpoch}) async {
     final android = plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
     if (initialized != true || await android?.areNotificationsEnabled() != true) {
+      return;
+    }
+    if (isEvent) {
+      await android?.createNotificationChannel(const AndroidNotificationChannel(
+        'jcloud_account_v1', 'Account and payments',
+        description: 'Owner-validated payment confirmations', importance: Importance.high));
+      if (!currentEpoch() || !await _stillCurrent(reg)) return;
+      await plugin.show(_eventNoticeId, 'My Cloud', eventText,
+        const NotificationDetails(android: AndroidNotificationDetails(
+          'jcloud_account_v1', 'Account and payments',
+          icon: 'ic_jcloud_notification', importance: Importance.high,
+          priority: Priority.high, visibility: NotificationVisibility.private)));
+      if (!currentEpoch() || !await _stillCurrent(reg)) {
+        await plugin.cancel(_eventNoticeId);
+      }
       return;
     }
     await android?.createNotificationChannel(const AndroidNotificationChannel(
@@ -214,6 +239,7 @@ class PushNotificationService extends ChangeNotifier {
     }
     await _store.delete(key: _pushKey);
     try { await FlutterLocalNotificationsPlugin().cancel(_pushNoticeId); } catch (_) {}
+    try { await FlutterLocalNotificationsPlugin().cancel(_eventNoticeId); } catch (_) {}
     try {
       await FirebaseMessaging.instance.setAutoInitEnabled(false)
           .timeout(const Duration(seconds: 2));
