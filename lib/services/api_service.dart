@@ -13,6 +13,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../models/app_file.dart';
 import '../utils/app_log.dart';
 import 'laptop_trust.dart';
+import 'relay_service.dart';
 
 /// Result of asking the laptop to reactivate itself.
 class LaptopReactivateResult {
@@ -463,6 +464,23 @@ class ApiService {
       }
 
       AppLog.w('ApiService', 'Laptop has no tunnel URL.');
+
+      // -----------------------------------------------------------
+      // R-15 RELAY FALLBACK: no tunnel URL, but the laptop may still
+      // be reachable through the J-Cloud relay. This opens a relay
+      // session (Premium-gated by the backend) and returns a local
+      // proxy base URL backed by the tunnel.
+      // -----------------------------------------------------------
+
+      final relayUrl = await RelayService.ensureRelayBaseUrl();
+
+      if (relayUrl != null && relayUrl.isNotEmpty) {
+        AppLog.i('ApiService', 'Relay tunnel established -> $relayUrl');
+
+        return relayUrl;
+      }
+
+      AppLog.w('ApiService', 'Relay fallback unavailable.');
     } catch (e) {
       AppLog.e('ApiService', 'Remote address lookup failed', error: e);
     }
@@ -653,54 +671,97 @@ class ApiService {
 
   static Future<bool> resolveActiveUrl() async {
     try {
-    if (kDebugMode) {
-      print('================================');
-      print(
-        'MY CLOUD CONNECTION CHECK',
-      );
+      if (kDebugMode) {
+        print('================================');
+        print(
+          'MY CLOUD CONNECTION CHECK',
+        );
 
-      print(
-        'Local address: $_localAddress',
-      );
+        print(
+          'Local address: $_localAddress',
+        );
 
-      print(
-        'Remote address: $_remoteAddress',
-      );
+        print(
+          'Remote address: $_remoteAddress',
+        );
 
-      print(
-        'Local token exists: '
-        '${_localToken != null}',
-      );
+        print(
+          'Local token exists: '
+          '${_localToken != null}',
+        );
 
-      print(
-        'Online token exists: '
-        '${_onlineToken != null}',
-      );
+        print(
+          'Online token exists: '
+          '${_onlineToken != null}',
+        );
 
-      print(
-        'Subscription: '
-        '$_subscriptionPlan / '
-        '$_subscriptionStatus',
-      );
-    }
+        print(
+          'Subscription: '
+          '$_subscriptionPlan / '
+          '$_subscriptionStatus',
+        );
+      }
 
-    // ----------------------------------------------------------
-    // 1. TRY SAVED LOCAL CONNECTION
-    // ----------------------------------------------------------
+      // ----------------------------------------------------------
+      // 1. TRY SAVED LOCAL CONNECTION
+      // ----------------------------------------------------------
 
-    if (_localAddress != null && _localAddress!.isNotEmpty) {
-      AppLog.d('ApiService', 'Checking LOCAL -> $_localAddress');
+      if (_localAddress != null && _localAddress!.isNotEmpty) {
+        AppLog.d('ApiService', 'Checking LOCAL -> $_localAddress');
 
-      final localWorks = await _checkHealth(
-        _localAddress!,
-      );
+        final localWorks = await _checkHealth(
+          _localAddress!,
+        );
 
-      if (localWorks) {
-        _baseUrl = _localAddress!;
+        if (localWorks) {
+          _baseUrl = _localAddress!;
 
-        // Automatically derive the Online Backend
-        // from the laptop's current local address.
+          // The relay tunnel is no longer needed on the local network.
+          try {
+            await RelayService.shutdown();
+          } catch (_) {}
 
+          // Automatically derive the Online Backend
+          // from the laptop's current local address.
+
+          _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+
+          final prefs = await SharedPreferences.getInstance();
+
+          await prefs.setString(
+            'online_backend_address',
+            _onlineBaseUrl,
+          );
+
+          _connectionMode = 'local';
+
+          AppLog.i('ApiService', 'Local connection succeeded.');
+
+          AppLog.d('ApiService', 'Base URL -> $_baseUrl');
+
+          AppLog.d('ApiService', 'Online Backend -> $_onlineBaseUrl');
+
+          return true;
+        }
+
+        AppLog.w('ApiService', 'Local connection failed.');
+      }
+
+      // ----------------------------------------------------------
+      // 2. TRY LAN DISCOVERY
+      // ----------------------------------------------------------
+
+      AppLog.d('ApiService', 'Trying LAN discovery…');
+
+      final discoveredAddress = await discoverLaptop();
+
+      if (discoveredAddress != null) {
+        _localAddress = discoveredAddress;
+
+        _baseUrl = discoveredAddress;
+
+        // Automatically update Online Backend
+        // using the laptop's discovered IP.
         _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
 
         final prefs = await SharedPreferences.getInstance();
@@ -712,129 +773,91 @@ class ApiService {
 
         _connectionMode = 'local';
 
-        AppLog.i('ApiService', 'Local connection succeeded.');
+        await _saveLocalAddress(
+          discoveredAddress,
+        );
+
+        AppLog.i('ApiService', 'Laptop found on LAN.');
 
         AppLog.d('ApiService', 'Base URL -> $_baseUrl');
-
-        AppLog.d('ApiService', 'Online Backend -> $_onlineBaseUrl');
 
         return true;
       }
 
-      AppLog.w('ApiService', 'Local connection failed.');
-    }
+      AppLog.w('ApiService', 'Laptop not found on LAN.');
 
-    // ----------------------------------------------------------
-    // 2. TRY LAN DISCOVERY
-    // ----------------------------------------------------------
+      // ----------------------------------------------------------
+      // 3. REMOTE ACCESS
+      // ----------------------------------------------------------
 
-    AppLog.d('ApiService', 'Trying LAN discovery…');
+      // Refresh subscription BEFORE deciding on remote access.
+      // The remote branch gates on the plan, so a stale cached plan
+      // (e.g. the user upgraded on another device) would make the
+      // wrong decision. The Online Backend is authoritative.
+      await fetchSubscriptionStatus();
 
-    final discoveredAddress = await discoverLaptop();
+      if (_subscriptionPlan.toUpperCase() != 'PREMIUM') {
+        AppLog.i(
+          'ApiService',
+          'Remote access unavailable. Premium subscription required.',
+        );
 
-    if (discoveredAddress != null) {
-      _localAddress = discoveredAddress;
+        _connectionMode = 'offline';
 
-      _baseUrl = discoveredAddress;
+        return false;
+      }
 
-      // Automatically update Online Backend
-      // using the laptop's discovered IP.
-      _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+      AppLog.d('ApiService', 'Premium detected.');
 
-      final prefs = await SharedPreferences.getInstance();
+      AppLog.d('ApiService', 'Trying remote laptop connection…');
 
-      await prefs.setString(
-        'online_backend_address',
-        _onlineBaseUrl,
-      );
+      final remoteUrl = await _fetchRemoteAddress();
 
-      _connectionMode = 'local';
+      if (remoteUrl != null) {
+        _remoteAddress = remoteUrl;
 
-      await _saveLocalAddress(
-        discoveredAddress,
-      );
+        // Save current remote URL.
+        final prefs = await SharedPreferences.getInstance();
 
-      AppLog.i('ApiService', 'Laptop found on LAN.');
+        await prefs.setString(
+          'remote_address',
+          remoteUrl,
+        );
 
-      AppLog.d('ApiService', 'Base URL -> $_baseUrl');
+        final remoteWorks = await _checkHealth(
+          remoteUrl,
+        );
 
-      return true;
-    }
+        if (remoteWorks) {
+          _baseUrl = remoteUrl;
 
-    AppLog.w('ApiService', 'Laptop not found on LAN.');
+          _connectionMode = 'remote';
 
-    // ----------------------------------------------------------
-    // 3. REMOTE ACCESS
-    // ----------------------------------------------------------
+          AppLog.i('ApiService', 'Remote connection succeeded.');
 
-    // Refresh subscription BEFORE deciding on remote access.
-    // The remote branch gates on the plan, so a stale cached plan
-    // (e.g. the user upgraded on another device) would make the
-    // wrong decision. The Online Backend is authoritative.
-    await fetchSubscriptionStatus();
+          AppLog.d('ApiService', 'Base URL -> $_baseUrl');
 
-    if (_subscriptionPlan.toUpperCase() != 'PREMIUM') {
-      AppLog.i(
-        'ApiService',
-        'Remote access unavailable. Premium subscription required.',
-      );
+          return true;
+        }
+
+        AppLog.w('ApiService', 'Remote laptop did not respond.');
+      }
+
+      // ----------------------------------------------------------
+      // 4. NOTHING WORKED
+      // ----------------------------------------------------------
 
       _connectionMode = 'offline';
 
-      return false;
-    }
+      if (kDebugMode) {
+        print(
+          'MY CLOUD: ❌ NO CONNECTION AVAILABLE',
+        );
 
-    AppLog.d('ApiService', 'Premium detected.');
-
-    AppLog.d('ApiService', 'Trying remote laptop connection…');
-
-    final remoteUrl = await _fetchRemoteAddress();
-
-    if (remoteUrl != null) {
-      _remoteAddress = remoteUrl;
-
-      // Save current remote URL.
-      final prefs = await SharedPreferences.getInstance();
-
-      await prefs.setString(
-        'remote_address',
-        remoteUrl,
-      );
-
-      final remoteWorks = await _checkHealth(
-        remoteUrl,
-      );
-
-      if (remoteWorks) {
-        _baseUrl = remoteUrl;
-
-        _connectionMode = 'remote';
-
-        AppLog.i('ApiService', 'Remote connection succeeded.');
-
-        AppLog.d('ApiService', 'Base URL -> $_baseUrl');
-
-        return true;
+        print('================================');
       }
 
-      AppLog.w('ApiService', 'Remote laptop did not respond.');
-    }
-
-    // ----------------------------------------------------------
-    // 4. NOTHING WORKED
-    // ----------------------------------------------------------
-
-    _connectionMode = 'offline';
-
-    if (kDebugMode) {
-      print(
-        'MY CLOUD: ❌ NO CONNECTION AVAILABLE',
-      );
-
-      print('================================');
-    }
-
-    return false;
+      return false;
     } finally {
       // Observability only: preserve every existing return and check.
       notificationConnectionChecks.value++;
@@ -1072,8 +1095,7 @@ class ApiService {
     try {
       final decoded = jsonDecode(body);
 
-      if (decoded is Map<String, dynamic> &&
-          decoded['limit_reached'] == true) {
+      if (decoded is Map<String, dynamic> && decoded['limit_reached'] == true) {
         final message = decoded['message'];
         if (message is String && message.trim().isNotEmpty) {
           return message.trim();
@@ -1252,6 +1274,11 @@ class ApiService {
 
     _remoteAddress = null;
     _connectionMode = 'offline';
+
+    // R-15: drop any open relay tunnel on sign-out.
+    try {
+      await RelayService.shutdown();
+    } catch (_) {}
     // Invalidate queued alerts before awaiting credential cleanup.
     notificationSessionChanges.value++;
     try {
@@ -1488,7 +1515,8 @@ class ApiService {
             data is Map ? (data['access_token'] ?? data['token']) : null;
 
         if (token == null || token.toString().isEmpty) {
-          AppLog.w('ApiService', 'Google sign-in response had no token ($path)');
+          AppLog.w(
+              'ApiService', 'Google sign-in response had no token ($path)');
           return ApiResult<Map<String, dynamic>>.error(
             FailureKind.malformedResponse,
             defaultMessageFor(
@@ -1518,7 +1546,8 @@ class ApiService {
         });
       }
 
-      AppLog.w('ApiService', 'Google sign-in refused ($path): ${res.statusCode}');
+      AppLog.w(
+          'ApiService', 'Google sign-in refused ($path): ${res.statusCode}');
       return ApiResult<Map<String, dynamic>>.failure(_googleFailure(res));
     } catch (e) {
       AppLog.w('ApiService', 'Google sign-in error ($path): $e');
@@ -1628,7 +1657,8 @@ class ApiService {
   }
 
   /// User-facing wording for an F7 error code.
-  static String _googleMessage(String? code, int status, String? serverMessage) {
+  static String _googleMessage(
+      String? code, int status, String? serverMessage) {
     switch (code) {
       case 'google_link_required':
         return 'This email already has a My Cloud account. Enter its password '
@@ -1781,7 +1811,8 @@ class ApiService {
     try {
       return await running;
     } finally {
-      if (identical(_phoneRefreshInFlight, running)) _phoneRefreshInFlight = null;
+      if (identical(_phoneRefreshInFlight, running))
+        _phoneRefreshInFlight = null;
     }
   }
 
@@ -3058,10 +3089,12 @@ class ApiService {
       fetchNotificationConnectionResult() async {
     final client = http.Client();
     try {
-      final res = await client.get(
-        Uri.parse('$_baseUrl/api/v1/system/info'),
-        headers: _authHeaders(),
-      ).timeout(const Duration(seconds: 10));
+      final res = await client
+          .get(
+            Uri.parse('$_baseUrl/api/v1/system/info'),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic>) {
