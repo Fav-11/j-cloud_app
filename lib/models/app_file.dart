@@ -1,6 +1,7 @@
 // lib/models/app_file.dart
 import 'package:flutter/material.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
+
+import '../utils/file_type_style.dart';
 
 class AppFile {
   final String name;
@@ -59,48 +60,14 @@ class AppFile {
 
   // --- Getters required by UI ---
   //
-  // NOTE: `icon` is NOT dead. file_details_sheet.dart:31 uses it, and
-  // typeLabel/sizeLabel are used at :48. An earlier audit note claiming
-  // the getter was superseded by getFileIcon() in file_list_item.dart
-  // was wrong; both are live, against different call sites. Left in
-  // place deliberately.
+  // `icon` and `iconColor` both come from the shared fileTypeStyle
+  // helper, so the details sheet, the list row and the grid cell all
+  // draw the same file the same way. Previously each had its own
+  // switch statement and they had already drifted apart.
 
-  IconData get icon {
-    if (isFolder) return LucideIcons.folder;
-    final ext = name.split('.').last.toLowerCase();
-    switch (ext) {
-      case 'pdf':
-        return LucideIcons.fileType;
-      case 'png':
-      case 'jpg':
-      case 'jpeg':
-      case 'gif':
-      case 'webp':
-        return LucideIcons.image;
-      case 'mp4':
-      case 'mkv':
-      case 'mov':
-      case 'avi':
-        return LucideIcons.video;
-      case 'mp3':
-      case 'wav':
-      case 'aac':
-      case 'flac':
-        return LucideIcons.fileAudio;
-      case 'zip':
-      case 'rar':
-      case '7z':
-      case 'tar':
-      case 'gz':
-        return LucideIcons.fileArchive;
-      case 'doc':
-      case 'docx':
-      case 'txt':
-        return LucideIcons.fileText;
-      default:
-        return LucideIcons.file;
-    }
-  }
+  IconData get icon => fileTypeStyle(name, isFolder: isFolder).icon;
+
+  Color get iconColor => fileTypeStyle(name, isFolder: isFolder).color;
 
   String get formattedSize => _humanSize(size);
 

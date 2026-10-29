@@ -10,6 +10,7 @@ import '../services/online_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../utils/app_log.dart';
+import '../widgets/app_snack_bar.dart';
 
 class SubscriptionScreen extends StatefulWidget {
   const SubscriptionScreen({super.key});
@@ -169,12 +170,7 @@ class _SubscriptionScreenState
         return;
       }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(result.message),
-          backgroundColor: AppColors.surface,
-        ),
-      );
+      AppSnackBar.show(ScaffoldMessenger.of(context), result.message);
 
       return;
     }
@@ -197,12 +193,7 @@ class _SubscriptionScreenState
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(result.message),
-        backgroundColor: AppColors.surface,
-      ),
-    );
+    AppSnackBar.show(ScaffoldMessenger.of(context), result.message);
   }
 
   Future<void> _loadPlans() async {
@@ -279,13 +270,9 @@ class _SubscriptionScreenState
     final planDisplayName =
         plan == 'basic' ? 'Basic' : 'Premium';
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Initializing $planDisplayName payment...',
-        ),
-        backgroundColor: AppColors.surface,
-      ),
+    AppSnackBar.show(
+      ScaffoldMessenger.of(context),
+      'Initializing $planDisplayName payment...',
     );
 
     // D06 (Batch 4b): the typed version says why the payment
@@ -328,22 +315,16 @@ class _SubscriptionScreenState
           return;
         }
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Could not open payment link.',
-            ),
-          ),
+        AppSnackBar.error(
+          ScaffoldMessenger.of(context),
+          'Could not open payment link.',
         );
       }
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            initResult.failure?.message ??
-                'Payment initialization failed. Please try again.',
-          ),
-        ),
+      AppSnackBar.error(
+        ScaffoldMessenger.of(context),
+        initResult.failure?.message ??
+            'Payment initialization failed. Please try again.',
       );
     }
   }

@@ -509,7 +509,7 @@ class ApiService {
     } catch (e) {
       if (kDebugMode) {
         print(
-          'MY CLOUD: Local session check failed → $e',
+          'j-CLOUD: Local session check failed → $e',
         );
       }
 
@@ -1811,8 +1811,9 @@ class ApiService {
     try {
       return await running;
     } finally {
-      if (identical(_phoneRefreshInFlight, running))
+      if (identical(_phoneRefreshInFlight, running)) {
         _phoneRefreshInFlight = null;
+      }
     }
   }
 

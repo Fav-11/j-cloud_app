@@ -7,6 +7,7 @@ import '../models/app_file.dart';
 import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/file_list_item.dart';
 
 import '../widgets/server_status_badge.dart';
@@ -62,9 +63,7 @@ class _HomeTabState extends State<HomeTab> {
 
     setState(() => _waking = false);
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    AppSnackBar.show(ScaffoldMessenger.of(context), message);
 
     if (message.startsWith('Wake signal sent')) {
       Future<void>.delayed(const Duration(seconds: 30), () {
@@ -713,8 +712,9 @@ class _HomeTabState extends State<HomeTab> {
       if (!mounted) return;
 
       if (result.isFailure) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(result.failure!.message)),
+        AppSnackBar.error(
+          ScaffoldMessenger.of(context),
+          result.failure!.message,
         );
         return;
       }
@@ -744,24 +744,18 @@ class _HomeTabState extends State<HomeTab> {
       }
 
       if (folder == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '$category folder was not found in Allowed Folders.',
-            ),
-          ),
+        AppSnackBar.error(
+          ScaffoldMessenger.of(context),
+          '$category folder was not found in Allowed Folders.',
         );
         return;
       }
 
       final path = (folder['path'] ?? '').toString();
       if (path.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '$category folder has no valid path.',
-            ),
-          ),
+        AppSnackBar.error(
+          ScaffoldMessenger.of(context),
+          '$category folder has no valid path.',
         );
         return;
       }
@@ -778,10 +772,9 @@ class _HomeTabState extends State<HomeTab> {
     } catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Unable to open $category.'),
-        ),
+      AppSnackBar.error(
+        ScaffoldMessenger.of(context),
+        'Unable to open $category.',
       );
     }
   }

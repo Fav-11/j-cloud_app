@@ -24,6 +24,7 @@ import '../services/cloud/onedrive_service.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/app_snack_bar.dart';
 
 /// Microsoft's page where a personal account removes app permissions.
 const String _microsoftAppsPage = 'https://account.live.com/consent/Manage';
@@ -230,12 +231,11 @@ class _CloudAccountScreenState extends State<_CloudAccountScreen> {
   void _say(String text, {bool error = false}) {
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(text),
-        backgroundColor: error ? AppColors.danger : null,
-      ),
-    );
+    if (error) {
+      AppSnackBar.error(messenger, text);
+    } else {
+      AppSnackBar.show(messenger, text);
+    }
   }
 
   Future<void> _connect() async {

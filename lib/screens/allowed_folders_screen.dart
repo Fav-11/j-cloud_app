@@ -4,6 +4,7 @@ import '../models/api_result.dart';
 import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/app_snack_bar.dart';
 
 class AllowedFoldersScreen extends StatefulWidget {
   const AllowedFoldersScreen({super.key});
@@ -104,17 +105,14 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
                 if (success) {
                   _loadFolders();
 
-                  messenger.showSnackBar(
-                    const SnackBar(
-                      content: Text('Folder added successfully'),
-                    ),
+                  AppSnackBar.success(
+                    messenger,
+                    'Folder added successfully',
                   );
                 } else {
-                  messenger.showSnackBar(
-                    const SnackBar(
-                      content: Text('Could not add folder. Check the path.'),
-                      backgroundColor: AppColors.danger,
-                    ),
+                  AppSnackBar.error(
+                    messenger,
+                    'Could not add folder. Check the path.',
                   );
                 }
               },
@@ -184,11 +182,9 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
     final messenger = ScaffoldMessenger.of(context);
 
     if (folderId == null) {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('This folder entry is malformed and cannot be removed.'),
-          backgroundColor: AppColors.danger,
-        ),
+      AppSnackBar.error(
+        messenger,
+        'This folder entry is malformed and cannot be removed.',
       );
       return;
     }
@@ -237,18 +233,9 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
     if (success) {
       _loadFolders();
 
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Folder removed successfully'),
-        ),
-      );
+      AppSnackBar.success(messenger, 'Folder removed successfully');
     } else {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Could not remove folder.'),
-          backgroundColor: AppColors.danger,
-        ),
-      );
+      AppSnackBar.error(messenger, 'Could not remove folder.');
     }
   }
 

@@ -6,6 +6,7 @@ import '../services/push_notification_service.dart';
 import '../services/online_service.dart';
 import '../services/api_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/app_snack_bar.dart';
 
 class NotificationSettingsScreen extends StatefulWidget {
   const NotificationSettingsScreen({super.key});
@@ -29,9 +30,10 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
       await action();
     } catch (_) {
       if (mounted) {
-        messenger.showSnackBar(const SnackBar(
-          content: Text('Could not save notification settings. Please try again.'),
-        ));
+        AppSnackBar.error(
+          messenger,
+          'Could not save notification settings. Please try again.',
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);

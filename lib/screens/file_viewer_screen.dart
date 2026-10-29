@@ -31,6 +31,7 @@ import '../services/api_service.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/upgrade_dialog.dart';
 
 class FileViewerScreen extends StatefulWidget {
@@ -345,18 +346,9 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
         savePath: savePath,
       );
 
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Downloading ${widget.file.name}…'),
-        ),
-      );
+      AppSnackBar.show(messenger, 'Downloading ${widget.file.name}…');
     } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Download error: $e'),
-          backgroundColor: AppColors.danger,
-        ),
-      );
+      AppSnackBar.error(messenger, 'Download error: $e');
     }
   }
 

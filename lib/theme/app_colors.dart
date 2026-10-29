@@ -59,6 +59,26 @@ class AppColors {
   static const Color warning = Color(0xFFFFB020);
 
   // ---------------------------------------------------------------
+  // FILE TYPE COLOURS
+  // ---------------------------------------------------------------
+  //
+  // One colour per file kind, so the same file always reads the same
+  // way in the list, the grid and the details sheet. Picked to stay
+  // legible on the dark [surface] background and to stay clear of the
+  // yellow [accent], which is reserved for the app's own affordances.
+
+  static const Color filePdf = Color(0xFFFF6B6B);
+  static const Color fileImage = Color(0xFF4ECDC4);
+  static const Color fileVideo = Color(0xFFB388FF);
+  static const Color fileAudio = Color(0xFFFFB74D);
+  static const Color fileArchive = Color(0xFFA1887F);
+  static const Color fileDocument = Color(0xFF64B5F6);
+  static const Color fileSheet = Color(0xFF81C784);
+  static const Color fileSlide = Color(0xFFF06292);
+  static const Color fileCode = Color(0xFF4FC3F7);
+  static const Color fileGeneric = Color(0xFF9E9E9E);
+
+  // ---------------------------------------------------------------
   // LINES
   // ---------------------------------------------------------------
 

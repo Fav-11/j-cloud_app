@@ -3,9 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../services/api_service.dart';
 import '../services/cloud/google_drive_service.dart';
+import '../services/download_location_service.dart';
 import '../services/online_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/app_snack_bar.dart';
 import 'subscription_screen.dart';
 import 'allowed_folders_screen.dart';
 import 'devices_screen.dart';
@@ -34,11 +36,52 @@ class _SettingsTabState extends State<SettingsTab> {
   Map<String, bool>? _authMethods;
   bool _isSettingPassword = false;
 
+  // Where finished downloads are copied to (null = the app's own folder).
+  DownloadLocation? _downloadLocation;
+  bool _isChoosingDownloadFolder = false;
+
   @override
   void initState() {
     super.initState();
     _loadProfile();
     _loadReactivationState();
+    _loadDownloadLocation();
+  }
+
+  Future<void> _loadDownloadLocation() async {
+    final location = await DownloadLocationService.current();
+    if (!mounted) return;
+    setState(() => _downloadLocation = location);
+  }
+
+  /// Opens Android's folder picker and remembers the folder the user
+  /// chooses. Finished downloads are copied there afterwards.
+  Future<void> _chooseDownloadFolder() async {
+    if (_isChoosingDownloadFolder) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isChoosingDownloadFolder = true);
+
+    final result = await DownloadLocationService.chooseFolder();
+
+    if (!mounted) return;
+    setState(() => _isChoosingDownloadFolder = false);
+
+    if (result == DownloadLocationResult.cancelled) return;
+
+    if (result == DownloadLocationResult.failed) {
+      AppSnackBar.error(
+        messenger,
+        'That folder could not be chosen. Try again.',
+      );
+      return;
+    }
+
+    await _loadDownloadLocation();
+    AppSnackBar.success(
+      messenger,
+      'Downloads will go to ${_downloadLocation?.name ?? 'the chosen folder'}.',
+    );
   }
 
   Future<void> _loadProfile() async {
@@ -121,12 +164,11 @@ class _SettingsTabState extends State<SettingsTab> {
       }
     });
 
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(result.message),
-        backgroundColor: result.success ? AppColors.surface : Colors.red,
-      ),
-    );
+    if (result.success) {
+      AppSnackBar.success(messenger, result.message);
+    } else {
+      AppSnackBar.error(messenger, result.message);
+    }
   }
 
   // ------------------------------------------------------------
@@ -175,12 +217,11 @@ class _SettingsTabState extends State<SettingsTab> {
 
     setState(() => _isSettingPassword = false);
 
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: ok ? AppColors.surface : Colors.red,
-      ),
-    );
+    if (ok) {
+      AppSnackBar.success(messenger, message);
+    } else {
+      AppSnackBar.error(messenger, message);
+    }
 
     _loadAuthMethods();
   }
@@ -331,22 +372,17 @@ class _SettingsTabState extends State<SettingsTab> {
 
                           if (authResult.isSuccess) {
                             _loadProfile();
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(isRegister
-                                    ? 'Account created!'
-                                    : 'Logged in successfully!'),
-                                backgroundColor: AppColors.surface,
-                              ),
+                            AppSnackBar.success(
+                              messenger,
+                              isRegister
+                                  ? 'Account created!'
+                                  : 'Logged in successfully!',
                             );
                           } else {
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                    authResult.failure?.message ??
-                                        'Sign-in failed. Please try again.'),
-                                backgroundColor: Colors.red,
-                              ),
+                            AppSnackBar.error(
+                              messenger,
+                              authResult.failure?.message ??
+                                  'Sign-in failed. Please try again.',
                             );
                           }
                         },
@@ -656,6 +692,42 @@ class _SettingsTabState extends State<SettingsTab> {
                       ),
                     );
                   },
+                ),
+                // Where finished downloads are written on this phone.
+                ListTile(
+                  leading: const Icon(
+                    LucideIcons.folderDown,
+                    color: AppColors.accent,
+                  ),
+                  title: const Text(
+                    'Download location',
+                    style: TextStyle(color: AppColors.textPrimary),
+                  ),
+                  subtitle: Text(
+                    _downloadLocation == null
+                        ? 'Downloads stay in the app. Tap to choose a folder.'
+                        : 'Downloads go to ${_downloadLocation!.name}',
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                  trailing: _isChoosingDownloadFolder
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.accent,
+                          ),
+                        )
+                      : const Icon(
+                          LucideIcons.chevronRight,
+                          color: AppColors.textSecondary,
+                        ),
+                  onTap: _isChoosingDownloadFolder
+                      ? null
+                      : _chooseDownloadFolder,
                 ),
                 ListTile(
                   leading: const Icon(
@@ -967,15 +1039,12 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
       }
     });
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          result.isSuccess
-              ? 'Saved: ${_lidTitles[picked]}.'
-              : result.failure!.message,
-        ),
-      ),
-    );
+    final messenger = ScaffoldMessenger.of(context);
+    if (result.isSuccess) {
+      AppSnackBar.success(messenger, 'Saved: ${_lidTitles[picked]}.');
+    } else {
+      AppSnackBar.error(messenger, result.failure!.message);
+    }
   }
 
   String _wakeText() {

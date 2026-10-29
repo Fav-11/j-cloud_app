@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../services/cloud/cloud_source.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/app_snack_bar.dart';
 
 /// The folder the user chose.
 class CloudFolderChoice {
@@ -169,9 +170,7 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
       if (!mounted) return;
       _openFolder(created);
     } on CloudAccountException catch (e) {
-      messenger.showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: AppColors.danger),
-      );
+      AppSnackBar.error(messenger, e.message);
     }
   }
 
@@ -179,9 +178,7 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.of(context);
     await _source.signOut();
-    messenger.showSnackBar(
-      SnackBar(content: Text('Signed out of ${_source.displayName}.')),
-    );
+    AppSnackBar.show(messenger, 'Signed out of ${_source.displayName}.');
     navigator.pop();
   }
 

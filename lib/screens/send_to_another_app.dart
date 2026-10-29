@@ -13,7 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/app_file.dart';
 import '../services/hand_over_service.dart';
 import '../services/transfer_manager.dart';
-import '../theme/app_colors.dart';
+import '../widgets/app_snack_bar.dart';
 
 enum HandOverKind { share, saveAs }
 
@@ -35,6 +35,10 @@ Future<void> startSendToAnotherApp(
     filePath: file.path,
     fileName: file.name,
     savePath: savePath,
+    // The hand-off needs the local copy: it is what Share and Save as
+    // read from. The file is still copied into the download folder the
+    // user chose, so it does not get lost there.
+    keepTempCopy: true,
   );
 
   _show(
@@ -121,10 +125,9 @@ void _show(
   bool error = false,
 }) {
   if (!messenger.mounted) return;
-  messenger.showSnackBar(
-    SnackBar(
-      content: Text(text),
-      backgroundColor: error ? AppColors.danger : null,
-    ),
-  );
+  if (error) {
+    AppSnackBar.error(messenger, text);
+  } else {
+    AppSnackBar.show(messenger, text);
+  }
 }

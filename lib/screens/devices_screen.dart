@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../services/online_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/app_snack_bar.dart';
 
 /// Device management (P5 #19).
 ///
@@ -96,16 +97,14 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
     if (!mounted) return;
 
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          ok
-              ? 'Laptop revoked'
-              : (result.failure?.message ?? 'Could not revoke laptop'),
-        ),
-        backgroundColor: ok ? AppColors.surface : AppColors.danger,
-      ),
-    );
+    if (ok) {
+      AppSnackBar.success(messenger, 'Laptop revoked');
+    } else {
+      AppSnackBar.error(
+        messenger,
+        result.failure?.message ?? 'Could not revoke laptop',
+      );
+    }
 
     if (ok) {
       _load();

@@ -12,6 +12,8 @@ import '../services/api_service.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../utils/file_type_style.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/file_list_item.dart';
 import '../widgets/upgrade_dialog.dart';
 import 'file_details_sheet.dart';
@@ -287,11 +289,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content:
-            Text('Uploading ${file.path.split(Platform.pathSeparator).last}…'),
-      ),
+    AppSnackBar.show(
+      ScaffoldMessenger.of(context),
+      'Uploading ${file.path.split(Platform.pathSeparator).last}…',
     );
 
     // The list is refreshed when the user returns to it; the upload
@@ -435,11 +435,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                   );
 
                   if (!handled && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(result.message),
-                        backgroundColor: AppColors.danger,
-                      ),
+                    AppSnackBar.error(
+                      ScaffoldMessenger.of(context),
+                      result.message,
                     );
                   }
                 }
@@ -668,7 +666,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
               child: Center(
                 child: Icon(
                   getFileIcon(item),
-                  color: AppColors.accent,
+                  color: fileTypeStyle(item.name, isFolder: item.isFolder).color,
                   size: 34,
                 ),
               ),

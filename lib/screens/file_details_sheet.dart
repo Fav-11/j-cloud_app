@@ -7,6 +7,7 @@ import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import 'package:path_provider/path_provider.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/app_snack_bar.dart';
 import 'file_viewer_screen.dart';
 import 'save_to_onedrive.dart';
 import 'save_to_google_drive.dart';
@@ -40,7 +41,7 @@ void showFileDetailsSheet(
             children: [
               Row(
                 children: [
-                  Icon(file.icon, color: AppColors.accent, size: 32),
+                  Icon(file.icon, color: file.iconColor, size: 32),
                   const SizedBox(width: AppSpacing.md),
                   Expanded(
                     child: Column(
@@ -114,20 +115,12 @@ void showFileDetailsSheet(
                       savePath: savePath,
                     );
 
-                    messenger.showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Downloading ${file.name}…',
-                        ),
-                      ),
+                    AppSnackBar.show(
+                      messenger,
+                      'Downloading ${file.name}…',
                     );
                   } catch (e) {
-                    messenger.showSnackBar(
-                      SnackBar(
-                        content: Text('Download error: $e'),
-                        backgroundColor: AppColors.danger,
-                      ),
-                    );
+                    AppSnackBar.error(messenger, 'Download error: $e');
                   }
                 },
               ),
@@ -305,11 +298,7 @@ void _showRenameDialog(
                   );
 
               if (!handled) {
-                messenger.showSnackBar(
-                  SnackBar(
-                      content: Text(result.message),
-                      backgroundColor: AppColors.danger),
-                );
+                AppSnackBar.error(messenger, result.message);
               }
             }
           },
@@ -359,11 +348,7 @@ void _confirmDelete(
                   );
 
               if (!handled) {
-                messenger.showSnackBar(
-                  SnackBar(
-                      content: Text(result.message),
-                      backgroundColor: AppColors.danger),
-                );
+                AppSnackBar.error(messenger, result.message);
               }
             }
           },

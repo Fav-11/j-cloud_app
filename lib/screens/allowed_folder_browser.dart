@@ -5,6 +5,7 @@ import '../models/api_result.dart';
 import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/upgrade_dialog.dart';
 import 'file_browser_screen.dart';
 
@@ -52,8 +53,9 @@ class AllowedFolderBrowserState extends State<AllowedFolderBrowser> {
   Future<void> _open(Map<String, dynamic> folder) async {
     final path = folder['path']?.toString() ?? '';
     if (path.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('The laptop did not report this folder path.')),
+      AppSnackBar.error(
+        ScaffoldMessenger.of(context),
+        'The laptop did not report this folder path.',
       );
       return;
     }

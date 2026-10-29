@@ -19,7 +19,7 @@ import '../models/app_file.dart';
 import '../services/api_service.dart';
 import '../services/cloud/onedrive_service.dart';
 import '../services/transfer_manager.dart';
-import '../theme/app_colors.dart';
+import '../widgets/app_snack_bar.dart';
 import 'cloud_folder_picker.dart';
 
 Future<void> startSaveToOneDrive(
@@ -29,12 +29,11 @@ Future<void> startSaveToOneDrive(
 ) async {
   void say(String text, {bool error = false}) {
     messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(text),
-        backgroundColor: error ? AppColors.danger : null,
-      ),
-    );
+    if (error) {
+      AppSnackBar.error(messenger, text);
+    } else {
+      AppSnackBar.show(messenger, text);
+    }
   }
 
   if (file.isFolder) {

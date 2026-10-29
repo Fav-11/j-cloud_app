@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/app_file.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../utils/file_type_style.dart';
 
 String formatRelativeTime(DateTime? dateTime) {
   if (dateTime == null) return 'Unknown date';
@@ -16,31 +17,11 @@ String formatRelativeTime(DateTime? dateTime) {
   return 'Just now';
 }
 
-IconData getFileIcon(AppFile file) {
-  if (file.isFolder) return LucideIcons.folder;
-  final ext = file.name.split('.').last.toLowerCase();
-  switch (ext) {
-    case 'pdf':
-      return LucideIcons.fileType;
-    case 'jpg':
-    case 'jpeg':
-    case 'png':
-    case 'gif':
-      return LucideIcons.image;
-    case 'mp4':
-    case 'mkv':
-    case 'avi':
-      return LucideIcons.fileVideo;
-    case 'mp3':
-    case 'wav':
-      return LucideIcons.fileAudio;
-    case 'zip':
-    case 'rar':
-      return LucideIcons.fileArchive;
-    default:
-      return LucideIcons.file;
-  }
-}
+/// The icon for [file]. Kept as a function because the browser screen and
+/// the list item both call it; the colour comes from
+/// [fileTypeStyle] so every surface draws the same file the same way.
+IconData getFileIcon(AppFile file) =>
+    fileTypeStyle(file.name, isFolder: file.isFolder).icon;
 
 /// A single row in a file list.
 ///
@@ -91,7 +72,7 @@ class FileListItem extends StatelessWidget {
               ),
               child: Icon(
                 getFileIcon(file),
-                color: AppColors.accent,
+                color: fileTypeStyle(file.name, isFolder: file.isFolder).color,
                 size: 20,
               ),
             ),

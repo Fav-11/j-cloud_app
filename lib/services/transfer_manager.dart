@@ -12,6 +12,7 @@ import '../models/transfer.dart';
 import '../models/transfer.dart' as fmt;
 import 'api_service.dart';
 import 'cloud/cloud_save_records.dart';
+import 'download_location_service.dart';
 
 /// Re-exported so every existing
 /// `import '../services/transfer_manager.dart'` keeps resolving
@@ -283,10 +284,22 @@ class TransferManager {
   // ------------------------------------------------------------
 
   /// Queue a streaming download. Returns the task id.
+  ///
+  /// The bytes always land in [savePath] first, because that is the
+  /// only path the app can write without asking Android for a
+  /// permission. When the user has chosen a download folder in
+  /// Settings, the finished file is copied there and the temporary
+  /// copy is deleted afterwards.
+  ///
+  /// [moveToDownloadFolder] is false when the download must stay where
+  /// it is. [keepTempCopy] keeps the local file after it has been copied
+  /// into the chosen folder - the Share / Save as hand-off needs it.
   String enqueueDownload({
     required String filePath,
     required String fileName,
     required String savePath,
+    bool moveToDownloadFolder = true,
+    bool keepTempCopy = false,
   }) {
     final id = _nextId();
 
@@ -298,7 +311,16 @@ class TransferManager {
     );
 
     _add(task);
-    _schedule(task, () => _runDownload(task, filePath, savePath));
+    _schedule(
+      task,
+      () => _runDownload(
+        task,
+        filePath,
+        savePath,
+        moveToDownloadFolder: moveToDownloadFolder,
+        keepTempCopy: keepTempCopy,
+      ),
+    );
 
     return id;
   }
@@ -306,8 +328,10 @@ class TransferManager {
   Future<void> _runDownload(
     TransferTask task,
     String filePath,
-    String savePath,
-  ) async {
+    String savePath, {
+    bool moveToDownloadFolder = true,
+    bool keepTempCopy = false,
+  }) async {
     task.status = TransferStatus.running;
     task.startedAt = DateTime.now();
     _emit(force: true);
@@ -353,6 +377,9 @@ class TransferManager {
       } catch (_) {
         // size unknown; leave counters as-is
       }
+      if (moveToDownloadFolder) {
+        await _moveToDownloadFolder(task, file, keepTempCopy: keepTempCopy);
+      }
     } else {
       task.status = TransferStatus.failed;
       task.error ??= 'Download failed.';
@@ -360,6 +387,42 @@ class TransferManager {
 
     task.finishedAt = DateTime.now();
     _emit(force: true);
+  }
+
+  /// Copies the finished download into the folder the user chose in
+  /// Settings and removes the temporary copy.
+  ///
+  /// When no folder has been chosen, or the copy fails, the temporary
+  /// file stays where it is and the transfer note says so: the user
+  /// must not lose a download because a folder write went wrong.
+  Future<void> _moveToDownloadFolder(
+    TransferTask task,
+    File file, {
+    required bool keepTempCopy,
+  }) async {
+    final location = await DownloadLocationService.current();
+    if (location == null) return;
+
+    final savedName = await DownloadLocationService.saveDownload(
+      path: file.path,
+      fileName: task.fileName,
+    );
+
+    if (savedName == null) {
+      task.notice =
+          'Could not save to ${location.name}. The file is still in the app folder.';
+      return;
+    }
+
+    task.notice = 'Saved to ${location.name}';
+
+    if (keepTempCopy) return;
+    try {
+      await file.delete();
+    } catch (_) {
+      // The copy is safe in the chosen folder; a leftover temporary
+      // file is not worth failing the transfer over.
+    }
   }
 
   // ------------------------------------------------------------

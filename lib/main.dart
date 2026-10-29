@@ -6,6 +6,8 @@ import 'screens/login_screen.dart';
 import 'screens/pairing_screen.dart';
 import 'services/api_service.dart';
 import 'theme/app_colors.dart';
+import 'theme/app_tokens.dart';
+import 'widgets/app_snack_bar.dart';
 import 'screens/connection_screen.dart';
 import 'services/connectivity_service.dart';
 import 'services/laptop_trust.dart';
@@ -85,13 +87,13 @@ Future<void> main() async {
       (route) => false,
     );
 
-    scaffoldMessengerKey.currentState?.showSnackBar(
-      const SnackBar(
-        content: Text(
-          'You were signed out for your security. Please sign in again.',
-        ),
-      ),
-    );
+    final messenger = scaffoldMessengerKey.currentState;
+    if (messenger != null) {
+      AppSnackBar.error(
+        messenger,
+        'You were signed out for your security. Please sign in again.',
+      );
+    }
   };
 
   // Notifications are optional. Initialization never changes account/pairing.
@@ -124,6 +126,22 @@ class MyCloudApp extends StatelessWidget {
         brightness: Brightness.dark,
         scaffoldBackgroundColor: AppColors.background,
         primaryColor: AppColors.accent,
+        // One snackbar style for the whole app: floating, rounded,
+        // white text. The per-call colours are the only thing a screen
+        // chooses now (see AppSnackBar).
+        snackBarTheme: SnackBarThemeData(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: AppColors.surfaceLight,
+          contentTextStyle: const TextStyle(
+            color: Colors.white,
+            fontSize: 14,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+          ),
+          elevation: 6,
+          insetPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
           fillColor: AppColors.surface,
