@@ -36,6 +36,9 @@ class _SettingsTabState extends State<SettingsTab> {
   Map<String, bool>? _authMethods;
   bool _isSettingPassword = false;
 
+  // Persistent email-verification evidence.
+  bool _isVerifyingEmail = false;
+
   // Where finished downloads are copied to (null = the app's own folder).
   DownloadLocation? _downloadLocation;
   bool _isChoosingDownloadFolder = false;
@@ -224,6 +227,90 @@ class _SettingsTabState extends State<SettingsTab> {
     }
 
     _loadAuthMethods();
+  }
+
+  // ------------------------------------------------------------
+  // EMAIL VERIFICATION
+  // ------------------------------------------------------------
+
+  /// Uses a fresh Google sign-in to prove that the user controls the
+  /// email on this account. The ID token is sent once and never stored.
+  Future<void> _verifyEmail() async {
+    if (_isVerifyingEmail) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+
+    setState(() => _isVerifyingEmail = true);
+
+    var ok = false;
+    String message;
+
+    try {
+      final google = await GoogleDriveService.instance.signInIdToken();
+      final result = await ApiService.verifyEmailResult(google.idToken);
+      ok = result.isSuccess;
+      message = ok
+          ? 'Email verified.'
+          : (result.failure?.message ??
+              'Could not verify the email. Try again.');
+    } on GoogleDriveException catch (e) {
+      message =
+          e.cancelled ? 'Cancelled. Your email was not verified.' : e.message;
+    }
+
+    if (!mounted) return;
+
+    setState(() => _isVerifyingEmail = false);
+
+    if (ok) {
+      AppSnackBar.success(messenger, message);
+      _loadProfile();
+    } else {
+      AppSnackBar.error(messenger, message);
+    }
+  }
+
+  Widget _buildEmailVerificationTile(bool isVerified) {
+    return Container(
+      margin: const EdgeInsets.only(top: AppSpacing.md),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: AppColors.divider),
+      ),
+      child: ListTile(
+        leading: Icon(
+          isVerified ? LucideIcons.badgeCheck : LucideIcons.mailCheck,
+          color: isVerified ? AppColors.success : AppColors.accent,
+        ),
+        title: Text(
+          isVerified ? 'Email verified' : 'Verify email address',
+          style: const TextStyle(color: AppColors.textPrimary),
+        ),
+        subtitle: Text(
+          isVerified
+              ? 'Your account email has been confirmed.'
+              : 'Confirm your account email with Google.',
+          style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+        ),
+        trailing: isVerified
+            ? const Icon(LucideIcons.check, color: AppColors.success)
+            : _isVerifyingEmail
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppColors.accent,
+                    ),
+                  )
+                : const Icon(
+                    LucideIcons.chevronRight,
+                    color: AppColors.textSecondary,
+                  ),
+        onTap: isVerified || _isVerifyingEmail ? null : _verifyEmail,
+      ),
+    );
   }
 
   Widget _buildSetPasswordTile() {
@@ -621,6 +708,10 @@ class _SettingsTabState extends State<SettingsTab> {
                     ],
                   ),
                 ),
+                if (user != null)
+                  _buildEmailVerificationTile(
+                    user['email_verified'] == true,
+                  ),
                 // F7: only for accounts that sign in with Google alone.
                 if (user != null && _authMethods?['has_password'] == false)
                   _buildSetPasswordTile(),

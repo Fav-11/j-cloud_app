@@ -1636,6 +1636,56 @@ class ApiService {
     }
   }
 
+  /// Verifies the signed-in account's email with a fresh Google ID token.
+  /// The token is sent once and is never stored by the app.
+  static Future<ApiResult<bool>> verifyEmailResult(String idToken) async {
+    if (_onlineToken == null || _onlineToken!.isEmpty) {
+      return ApiResult<bool>.failure(
+        ApiFailure(
+          kind: FailureKind.unavailable,
+          message: 'Sign in to My Cloud first.',
+          scope: ApiScope.online,
+          code: 'not_signed_in',
+        ),
+      );
+    }
+
+    Future<http.Response> send() => http
+        .post(
+          Uri.parse('$_onlineBaseUrl/api/v1/auth/verify-email'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $_onlineToken',
+          },
+          body: jsonEncode({'id_token': idToken}),
+        )
+        .timeout(const Duration(seconds: 20));
+
+    try {
+      var res = await send();
+
+      // A plain 401 (no Google error code) means the J-Cloud access token
+      // expired. A coded 401 must not be retried with a refreshed token.
+      if (res.statusCode == 401 && _googleDetail(res.body)['code'] == null) {
+        if (await refreshPhoneAccessToken()) {
+          res = await send();
+        }
+      }
+
+      if (res.statusCode == 200) {
+        return ApiResult<bool>.success(true);
+      }
+
+      AppLog.w('ApiService', 'Email verification refused: ${res.statusCode}');
+      return ApiResult<bool>.failure(_googleFailure(res));
+    } catch (e) {
+      AppLog.w('ApiService', 'Email verification error: $e');
+      return ApiResult<bool>.failure(
+        _failureFromException(e, scope: ApiScope.online),
+      );
+    }
+  }
+
   /// The F7 endpoints answer errors as {"detail": {"code", "message"}}.
   /// Returns 'code' and 'message' (each null when absent).
   static Map<String, String?> _googleDetail(String body) {
@@ -1666,6 +1716,9 @@ class ApiService {
       case 'google_account_mismatch':
         return 'That is a different Google account from the one linked to this '
             'My Cloud account. Choose the linked Google account.';
+      case 'google_email_mismatch':
+        return 'Choose the Google account that uses this My Cloud email '
+            'address.';
       case 'google_already_linked':
         return 'That Google account is already linked to another My Cloud account.';
       case 'google_reauth_required':
