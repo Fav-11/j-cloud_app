@@ -235,8 +235,20 @@ class ApiService {
   static String _subscriptionPlan = 'Locked';
   static String _subscriptionStatus = 'inactive';
 
+  // Trial metadata is ADVISORY display state only. Entitlement is
+  // decided by the Online Backend on every request; the app never
+  // uses these values to grant access.
+  static bool _subscriptionIsTrial = false;
+  static String? _subscriptionTrialExpiresAt;
+  static int? _subscriptionTrialDaysRemaining;
+
   static String get subscriptionPlan => _subscriptionPlan;
   static String get subscriptionStatus => _subscriptionStatus;
+  static bool get subscriptionIsTrial => _subscriptionIsTrial;
+  static String? get subscriptionTrialExpiresAt =>
+      _subscriptionTrialExpiresAt;
+  static int? get subscriptionTrialDaysRemaining =>
+      _subscriptionTrialDaysRemaining;
 
   static VoidCallback? onUnauthorized;
 
@@ -359,6 +371,16 @@ class ApiService {
     _subscriptionPlan = prefs.getString('subscription_plan') ?? 'Locked';
 
     _subscriptionStatus = prefs.getString('subscription_status') ?? 'inactive';
+
+    _subscriptionIsTrial = prefs.getBool('subscription_is_trial') ?? false;
+
+    _subscriptionTrialExpiresAt = prefs.getString(
+      'subscription_trial_expires_at',
+    );
+
+    _subscriptionTrialDaysRemaining = prefs.getInt(
+      'subscription_trial_days_remaining',
+    );
 
     // Load saved addresses using the same keys
     // that the app uses when saving them.
@@ -1271,6 +1293,9 @@ class ApiService {
 
     _subscriptionPlan = 'Locked';
     _subscriptionStatus = 'inactive';
+    _subscriptionIsTrial = false;
+    _subscriptionTrialExpiresAt = null;
+    _subscriptionTrialDaysRemaining = null;
 
     _remoteAddress = null;
     _connectionMode = 'offline';
@@ -1293,6 +1318,9 @@ class ApiService {
     await _deleteSecure(_secureRefreshToken);
     await prefs.remove('subscription_plan');
     await prefs.remove('subscription_status');
+    await prefs.remove('subscription_is_trial');
+    await prefs.remove('subscription_trial_expires_at');
+    await prefs.remove('subscription_trial_days_remaining');
     await prefs.remove('remote_address');
 
     AppLog.i('ApiService', 'Phone account session cleared.');
@@ -2156,6 +2184,19 @@ class ApiService {
 
         _subscriptionStatus = data['status']?.toString() ?? 'inactive';
 
+        _subscriptionIsTrial = data['is_trial'] == true;
+
+        final trialExpiresAt = data['trial_expires_at']?.toString();
+        _subscriptionTrialExpiresAt =
+            (trialExpiresAt == null || trialExpiresAt.isEmpty)
+                ? null
+                : trialExpiresAt;
+
+        final trialDays = data['trial_days_remaining'];
+        _subscriptionTrialDaysRemaining = trialDays is int
+            ? trialDays
+            : int.tryParse(trialDays?.toString() ?? '');
+
         final prefs = await SharedPreferences.getInstance();
 
         await prefs.setString(
@@ -2167,6 +2208,29 @@ class ApiService {
           'subscription_status',
           _subscriptionStatus,
         );
+
+        await prefs.setBool(
+          'subscription_is_trial',
+          _subscriptionIsTrial,
+        );
+
+        if (_subscriptionTrialExpiresAt == null) {
+          await prefs.remove('subscription_trial_expires_at');
+        } else {
+          await prefs.setString(
+            'subscription_trial_expires_at',
+            _subscriptionTrialExpiresAt!,
+          );
+        }
+
+        if (_subscriptionTrialDaysRemaining == null) {
+          await prefs.remove('subscription_trial_days_remaining');
+        } else {
+          await prefs.setInt(
+            'subscription_trial_days_remaining',
+            _subscriptionTrialDaysRemaining!,
+          );
+        }
 
         _setOnlineCheck('ok');
 

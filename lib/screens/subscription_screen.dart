@@ -43,6 +43,12 @@ class _SubscriptionScreenState
   String _plan = ApiService.subscriptionPlan;
   String _status = ApiService.subscriptionStatus;
 
+  // Trial is a display state derived from the backend payload. The
+  // access tier remains Premium while the trial is active.
+  bool _isTrial = ApiService.subscriptionIsTrial;
+  int? _trialDaysRemaining = ApiService.subscriptionTrialDaysRemaining;
+  String? _trialExpiresAt = ApiService.subscriptionTrialExpiresAt;
+
   // F8 / D26. Prices and limits come from the online service. Null
   // while loading or after a failure; the buy buttons stay disabled
   // until real prices have arrived (owner decision A: no saved or
@@ -253,6 +259,9 @@ class _SubscriptionScreenState
           planResult.failure?.message ?? profileResult.failure?.message;
       _plan = ApiService.subscriptionPlan;
       _status = ApiService.subscriptionStatus;
+      _isTrial = ApiService.subscriptionIsTrial;
+      _trialDaysRemaining = ApiService.subscriptionTrialDaysRemaining;
+      _trialExpiresAt = ApiService.subscriptionTrialExpiresAt;
       _isLoading = false;
     });
       AppLog.d('Subscription', '_loadData completed');
@@ -714,6 +723,135 @@ class _SubscriptionScreenState
     );
   }
 
+  /// "6 Nov 2026" from the backend's naive-UTC timestamp.
+  ///
+  /// The backend stores naive UTC like every other timestamp in this
+  /// schema, so a value without an offset is treated as UTC. The date
+  /// is presentation only; expiry is decided by the backend.
+  String? _formatTrialEnd(String? raw) {
+    if (raw == null || raw.isEmpty) {
+      return null;
+    }
+
+    var value = raw;
+
+    final hasZone = value.endsWith('Z') ||
+        RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(value);
+
+    if (!hasZone) {
+      value = '${value}Z';
+    }
+
+    final parsed = DateTime.tryParse(value);
+
+    if (parsed == null) {
+      return null;
+    }
+
+    final local = parsed.toLocal();
+
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+
+    return '${local.day} ${months[local.month - 1]} ${local.year}';
+  }
+
+  Widget _buildTrialCard() {
+    final days = _trialDaysRemaining;
+    final ends = _formatTrialEnd(_trialExpiresAt);
+
+    final remainingText = days == null
+        ? 'Your free trial is active.'
+        : days <= 1
+            ? 'Your free trial ends today.'
+            : '$days days left in your free trial.';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.xl),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(
+          AppRadius.xl,
+        ),
+        border: Border.all(
+          color: AppColors.accent,
+          width: 2,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment:
+            CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment:
+                MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'FREE TRIAL',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              _buildPlanBadge(
+                'Active',
+                false,
+              ),
+            ],
+          ),
+
+          const SizedBox(height: AppSpacing.md),
+
+          Text(
+            remainingText,
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+
+          if (ends != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Ends $ends',
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 13,
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 8),
+
+          const Text(
+            'Your trial includes every Premium feature. '
+            'When it ends, choose Basic or Premium to keep access.',
+            style: TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 13,
+              height: 1.4,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildLockedCard() {
     return Container(
       width: double.infinity,
@@ -1049,6 +1187,11 @@ class _SubscriptionScreenState
     final isPremium =
         plan.toLowerCase() == 'premium';
 
+    // During a trial the backend reports the Premium access tier with
+    // is_trial = true. Trial is checked first: it is a fourth display
+    // state, not a paid plan.
+    final isTrial = _isTrial;
+
     return Scaffold(
       backgroundColor: AppColors.background,
 
@@ -1171,8 +1314,8 @@ class _SubscriptionScreenState
                           ),
                         ),
                         _buildPlanBadge(
-                          plan,
-                          isPremium,
+                          isTrial ? 'Trial' : plan,
+                          isPremium || isTrial,
                         ),
                       ],
                     ),
@@ -1182,9 +1325,11 @@ class _SubscriptionScreenState
                     ),
 
                     Text(
-                      status == 'active'
-                          ? 'Your subscription is active.'
-                          : 'No active subscription.',
+                      isTrial
+                          ? 'Your free trial is active.'
+                          : status == 'active'
+                              ? 'Your subscription is active.'
+                              : 'No active subscription.',
                       style: const TextStyle(
                         color:
                             AppColors.textSecondary,
@@ -1202,6 +1347,28 @@ class _SubscriptionScreenState
 
                       const SizedBox(
                         height: AppSpacing.lg,
+                      ),
+                    ],
+
+                    // TRIAL — before Premium because the backend
+                    // reports the Premium access tier while active.
+                    if (isTrial) ...[
+                      _buildTrialCard(),
+
+                      const SizedBox(
+                        height: AppSpacing.xl,
+                      ),
+
+                      _buildBasicCard(
+                        currentPlan: false,
+                      ),
+
+                      const SizedBox(
+                        height: AppSpacing.xl,
+                      ),
+
+                      _buildPremiumCard(
+                        currentPlan: false,
                       ),
                     ],
 
@@ -1241,8 +1408,8 @@ class _SubscriptionScreenState
                       ),
                     ],
 
-                    // PREMIUM
-                    if (isPremium) ...[
+                    // PREMIUM (paid)
+                    if (isPremium && !isTrial) ...[
                       _buildPremiumCard(
                         currentPlan: true,
                       ),

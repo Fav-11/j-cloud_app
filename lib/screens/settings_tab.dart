@@ -356,6 +356,12 @@ class _SettingsTabState extends State<SettingsTab> {
   /// branch answered.
   String _planLabel(dynamic sub) {
     if (sub is Map) {
+      // The backend reports the Premium access tier during a trial;
+      // is_trial keeps the badge honest about why access is active.
+      if (sub['is_trial'] == true) {
+        return 'Premium (Trial)';
+      }
+
       final plan = sub['plan'] ?? sub['plan_name'];
 
       if (plan != null && plan.toString().trim().isNotEmpty) {
