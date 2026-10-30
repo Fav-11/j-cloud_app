@@ -1,15 +1,63 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:my_cloud_app/main.dart';
+import 'package:my_cloud_app/screens/connection_screen.dart';
+import 'package:my_cloud_app/screens/splash_screen.dart';
 
 void main() {
-testWidgets('My Cloud app starts successfully', (WidgetTester tester) async {
-await tester.pumpWidget(const MyCloudApp());
+  testWidgets('shows J-Cloud branding while startup initialization runs',
+      (WidgetTester tester) async {
+    final initialization = Completer<void>();
 
-await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      MyCloudApp(initialization: () => initialization.future),
+    );
 
-expect(find.byType(MyCloudApp), findsOneWidget);
+    expect(find.byType(SplashScreen), findsOneWidget);
+    expect(find.text('J-CLOUD'), findsOneWidget);
+    expect(find.byType(Image), findsOneWidget);
+    expect(initialization.isCompleted, isFalse);
+  });
 
+  testWidgets('uses the existing connection flow after initialization',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MyCloudApp(initialization: () async {}),
+    );
 
-});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(ConnectionScreen), findsOneWidget);
+  });
+
+  testWidgets('reports a startup failure and allows retry',
+      (WidgetTester tester) async {
+    var attempts = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SplashScreen(
+          initialization: () async {
+            attempts++;
+            if (attempts == 1) {
+              throw StateError('Initialization failed');
+            }
+          },
+        ),
+      ),
+    );
+
+    await tester.pump();
+    expect(find.text('J-Cloud could not finish starting up.'), findsOneWidget);
+
+    await tester.tap(find.text('Try Again'));
+    await tester.pump();
+
+    expect(attempts, 2);
+    expect(find.text('J-Cloud could not finish starting up.'), findsNothing);
+  });
 }

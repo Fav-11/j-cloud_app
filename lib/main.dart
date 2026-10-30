@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'screens/login_screen.dart';
 import 'screens/pairing_screen.dart';
+import 'screens/splash_screen.dart';
 import 'services/api_service.dart';
 import 'theme/app_colors.dart';
 import 'theme/app_tokens.dart';
@@ -32,7 +33,10 @@ Future<void> main() async {
   // loads the saved pin.
   HttpOverrides.global = LaptopHttpOverrides();
 
-  await ApiService.init();
+  // The native launch screen remains visible until Flutter's first frame.
+  // Keep the existing initialization in one place and let the Flutter
+  // splash display while it runs.
+  final initialization = _initializeServices;
 
   // ------------------------------------------------------------
   // D07: every caller of onUnauthorized is a LAPTOP request, and
@@ -96,31 +100,40 @@ Future<void> main() async {
     }
   };
 
+  runApp(
+    MyCloudApp(initialization: initialization),
+  );
+}
+
+Future<void> _initializeServices() async {
+  await ApiService.init();
+
   // Notifications are optional. Initialization never changes account/pairing.
   await NotificationService.instance.start();
   try {
-    await PushNotificationService.instance.start()
+    await PushNotificationService.instance
+        .start()
         .timeout(const Duration(seconds: 10));
   } catch (_) {
     // Optional push initialization must not prevent file access or startup.
   }
   ConnectivityService.instance.start();
-  runApp(
-    const MyCloudApp(),
-  );
 }
 
 class MyCloudApp extends StatelessWidget {
   const MyCloudApp({
     super.key,
+    required this.initialization,
   });
+
+  final Future<void> Function() initialization;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       navigatorKey: navigatorKey,
       scaffoldMessengerKey: scaffoldMessengerKey,
-      title: 'My Cloud',
+      title: 'J-Cloud',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -154,7 +167,19 @@ class MyCloudApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const ConnectionScreen(),
+      home: SplashScreen(
+        initialization: () async {
+          await initialization();
+          final navigator = navigatorKey.currentState;
+          if (navigator == null) return;
+          await navigator.pushAndRemoveUntil(
+            MaterialPageRoute<void>(
+              builder: (_) => const ConnectionScreen(),
+            ),
+            (route) => false,
+          );
+        },
+      ),
     );
   }
 }

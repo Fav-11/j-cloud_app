@@ -58,7 +58,7 @@ class AppSnackBar {
             Expanded(child: Text(message)),
           ],
         ),
-        backgroundColor: AppColors.success,
+        backgroundColor: const Color.fromARGB(255, 8, 124, 101),
         duration: duration ?? const Duration(seconds: 4),
       ),
     );
@@ -86,7 +86,7 @@ class AppSnackBar {
             Expanded(child: Text(message)),
           ],
         ),
-        backgroundColor: AppColors.danger,
+        backgroundColor: const Color.fromARGB(255, 133, 6, 6),
         duration: duration ?? const Duration(seconds: 5),
       ),
     );

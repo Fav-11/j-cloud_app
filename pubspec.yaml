@@ -83,6 +83,7 @@ flutter:
   # F10: OneDrive sign-in settings.
   assets:
     - assets/msal_config.json
+    - assets/brand/jc_logo.png
     - assets/brands/google.webp
     - assets/brands/google_drive.webp
     - assets/brands/onedrive.svg
