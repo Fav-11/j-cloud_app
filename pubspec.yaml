@@ -34,6 +34,9 @@ dependencies:
   http: ^1.2.0    
   # S9: SHA-256 for laptop pairing and the certificate pin.
   crypto: ^3.0.3
+
+  # R-fix1: AES-256-GCM for the relay tunnel E2E traffic (pure Dart).
+  pointycastle: ^3.9.1
   
     
 

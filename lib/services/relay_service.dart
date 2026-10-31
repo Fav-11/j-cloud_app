@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
 import 'online_service.dart';
+import 'relay_e2e.dart';
 
 /// RelayService (R-15) — phone side of the J-Cloud Relay.
 ///
@@ -46,6 +47,14 @@ class RelayService {
   static const int _msgTransport = 0x02;
   static const int _maxTransportPayload = 65535;
 
+  // Largest PLAINTEXT chunk we encrypt into one DATA envelope. The
+  // E2E overhead (29 bytes) plus the 7-byte mux header must stay under
+  // the u16 envelope length field and the MSG_TRANSPORT frame limit.
+  // Mirrors relay_client.py's _MAX_MUX_PAYLOAD; sending the whole body
+  // as one envelope silently wraps the u16 length above ~64 KiB and
+  // hangs large uploads (mux chunk fix).
+  static const int _maxDataPlaintext = 60000;
+
   // Mux envelope constants (shared contract with the laptop client).
   static const int _muxData = 0x00;
   static const int _muxHalfClose = 0x01;
@@ -56,6 +65,13 @@ class RelayService {
   String? _relaySessionId;
   String? _relayHost;
   int? _relayPort;
+
+  /// Per-session E2E traffic key (relay security fix #1). Received in
+  /// the token-mint response from the online backend; every mux DATA
+  /// payload between the phone and the laptop is AES-256-GCM under it
+  /// so the relay only ever sees ciphertext. Null → tunnel does not
+  /// start (fail closed).
+  Uint8List? _e2eKey;
 
   bool get isActive => _socket != null && _proxyServer != null;
 
@@ -136,13 +152,24 @@ class RelayService {
       return null;
     }
 
-    final relayToken =
-        (jsonDecode(tokenRes.body) as Map<String, dynamic>)['relay_token']
-            as String?;
+    final tokenData = jsonDecode(tokenRes.body) as Map<String, dynamic>;
+
+    final relayToken = tokenData['relay_token'] as String?;
 
     if (relayToken == null || relayToken.isEmpty) {
       return null;
     }
+
+    // E2E tunnel key (same derivation as the laptop side). A missing
+    // or malformed key means we would ship plaintext again, so treat
+    // that exactly like a refused token.
+    final e2eKey = RelayE2e.decodeKey(tokenData['session_key']?.toString());
+
+    if (e2eKey == null) {
+      return null;
+    }
+
+    _e2eKey = e2eKey;
 
     // 3. Connect + authenticate at the relay, 4. start the bridge.
     final ok = await _connect(relayToken);
@@ -377,8 +404,27 @@ class RelayService {
         'Content-Length: ${body.length}\r\n\r\n'));
     buffer.add(body);
 
-    // Send request bytes as DATA, then HALF_CLOSE.
-    _muxSend(socket, streamId, _muxData, buffer.takeBytes());
+    // Send request bytes as DATA (E2E-encrypted, relay fix #1), then
+    // HALF_CLOSE. The plaintext is chunked before encryption exactly
+    // like relay_client.py does, so every DATA envelope fits inside
+    // the u16 mux length field no matter how large the upload is.
+    final plain = buffer.takeBytes();
+    var offset = 0;
+    while (offset < plain.length) {
+      final end = (offset + _maxDataPlaintext).clamp(0, plain.length);
+      _muxSend(
+        socket,
+        streamId,
+        _muxData,
+        RelayE2e.encrypt(
+          _e2eKey!,
+          Uint8List.fromList(plain.sublist(offset, end)),
+        ),
+      );
+
+      offset = end;
+    }
+
     _muxSend(socket, streamId, _muxHalfClose, null);
 
     // Read the response from the relay and pipe it to the caller.
@@ -517,7 +563,19 @@ class RelayService {
       if (pending == null) continue;
 
       if (type == _muxData) {
-        pending.feed(data);
+        // Unwrap the laptop's E2E payload (relay fix #1). Anything
+        // that fails the integrity check kills the tunnel: the frames
+        // we have seen can no longer be trusted.
+        final Uint8List plaintext;
+
+        try {
+          plaintext = RelayE2e.decrypt(_e2eKey!, data);
+        } catch (_) {
+          _shutdown();
+          return;
+        }
+
+        pending.feed(plaintext);
       } else if (type == _muxHalfClose) {
         pending.close();
       } else if (type == _muxAbort) {
@@ -541,17 +599,17 @@ class RelayService {
 
     final envelope = env.takeBytes();
 
-    // One envelope per MSG_TRANSPORT frame keeps parsing trivial on
-    // the laptop (envelope never straddles a frame boundary).
-    if (envelope.length <= _maxTransportPayload) {
-      socket.add(_jcrFrame(_msgTransport, envelope));
-    } else {
-      // Request >64 KiB: split across frames at envelope granularity.
-      for (var i = 0; i < envelope.length; i += _maxTransportPayload) {
-        final end = (i + _maxTransportPayload).clamp(0, envelope.length);
-        socket.add(_jcrFrame(_msgTransport, envelope.sublist(i, end)));
-      }
+    if (envelope.length > _maxTransportPayload) {
+      // Unreachable: DATA plaintext is chunked by the caller and
+      // HALF_CLOSE/ABORT carry no payload. Throwing instead of
+      // splitting keeps one envelope per frame (the invariant the
+      // laptop parses trivially) and a wrap bug can never silently
+      // corrupt a stream again.
+      throw StateError(
+          'mux envelope too large: ${envelope.length}');
     }
+
+    socket.add(_jcrFrame(_msgTransport, envelope));
   }
 
   // ------------------------------------------------------------------
@@ -564,6 +622,10 @@ class RelayService {
 
     final server = _proxyServer;
     _proxyServer = null;
+
+    _e2eKey = null;
+    _relayHost = null;
+    _relayPort = null;
 
     for (final pending in _pendingStreams.values) {
       pending.fail('relay tunnel closed');

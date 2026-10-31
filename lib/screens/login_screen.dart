@@ -232,14 +232,13 @@ class _LoginScreenState extends State<LoginScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Icon(
-                  LucideIcons.cloud,
-                  size: 80,
-                  color: AppColors.accent,
+                Image.asset(
+                  'assets/images/logo.png',
+                  height: 120,
                 ),
                 const SizedBox(height: AppSpacing.md),
                 Text(
-                  'MY CLOUD',
+                  'j-CLOUD',
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.headlineLarge?.copyWith(
                         letterSpacing: 2.0,
@@ -326,6 +325,10 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 const SizedBox(height: AppSpacing.xl),
                 ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.accent,
+                    foregroundColor: AppColors.onAccent,
+                  ),
                   onPressed: _isLoading ? null : _submit,
                   child: _isLoading
                       ? const SizedBox(
@@ -333,7 +336,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           width: 20,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Colors.black,
+                            color: Color.fromARGB(255, 0, 0, 0),
                           ),
                         )
                       : Text(
@@ -350,7 +353,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     style: TextStyle(color: AppColors.textPrimary),
                   ),
                   style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: AppColors.divider),
+                    side: const BorderSide(color: AppColors.accent),
                     padding: const EdgeInsets.symmetric(vertical: 14),
                   ),
                 ),
