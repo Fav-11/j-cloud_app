@@ -233,7 +233,7 @@ class _LoginScreenState extends State<LoginScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Image.asset(
-                  'assets/images/logo.png',
+                  'assets/brand/jc_logo.png',
                   height: 120,
                 ),
                 const SizedBox(height: AppSpacing.md),

@@ -1229,4 +1229,86 @@ class OnlineService {
       return PaymentVerifyResult.unreachable();
     }
   }
+
+  /// Deletes the authenticated account and all associated data.
+  ///
+  /// Returns true when the account was deleted and local credentials
+  /// were cleared. Returns false without touching local credentials
+  /// when the request fails.
+  static Future<bool> deleteAccount() async {
+    try {
+      var token = await getToken();
+
+      if (token == null || token.isEmpty) {
+        return false;
+      }
+
+      final res = await http.delete(
+        Uri.parse('$_onlineBaseUrl/api/v1/account'),
+        headers: _headers(token),
+      );
+
+      if (res.statusCode == 401) {
+        if (kDebugMode) {
+          print('OnlineService: delete account token expired. Trying refresh...');
+        }
+
+        final refreshed = await ApiService.refreshPhoneAccessToken();
+
+        if (!refreshed) {
+          return false;
+        }
+
+        token = await getToken();
+
+        if (token == null || token.isEmpty) {
+          return false;
+        }
+
+        if (kDebugMode) {
+          print('OnlineService: Retrying delete account request...');
+        }
+
+        final res2 = await http.delete(
+          Uri.parse('$_onlineBaseUrl/api/v1/account'),
+          headers: _headers(token),
+        );
+
+        if (res2.statusCode == 200) {
+          await _clearDeletedAccountSession();
+          return true;
+        }
+
+        return false;
+      }
+
+      if (kDebugMode) {
+        print('OnlineService deleteAccount status: ${res.statusCode}');
+        print('OnlineService deleteAccount response: ${res.body}');
+      }
+
+      if (res.statusCode == 200) {
+        await _clearDeletedAccountSession();
+        return true;
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        print('OnlineService deleteAccount error: $e');
+      }
+    }
+
+    return false;
+  }
+
+  /// Clears every local credential for an account that no longer exists.
+  ///
+  /// The access token may still be valid for up to an hour, and the
+  /// refresh token is stored server-side on a row that has been
+  /// deleted, so both must be dropped locally as soon as deletion is
+  /// confirmed - regardless of whether it succeeded on the first
+  /// attempt or only after a token refresh.
+  static Future<void> _clearDeletedAccountSession() async {
+    await ApiService.clearSession();
+    await clearToken();
+  }
 }

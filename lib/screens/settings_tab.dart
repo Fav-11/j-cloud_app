@@ -13,6 +13,7 @@ import 'allowed_folders_screen.dart';
 import 'devices_screen.dart';
 import 'connected_accounts_screen.dart';
 import 'notification_settings_screen.dart';
+import 'delete_account_dialog.dart';
 
 class SettingsTab extends StatefulWidget {
   const SettingsTab({super.key});
@@ -38,6 +39,9 @@ class _SettingsTabState extends State<SettingsTab> {
 
   // Persistent email-verification evidence.
   bool _isVerifyingEmail = false;
+
+  // Delete account confirmation.
+  bool _isDeletingAccount = false;
 
   // Where finished downloads are copied to (null = the app's own folder).
   DownloadLocation? _downloadLocation;
@@ -267,6 +271,39 @@ class _SettingsTabState extends State<SettingsTab> {
       _loadProfile();
     } else {
       AppSnackBar.error(messenger, message);
+    }
+  }
+
+  // ------------------------------------------------------------
+  // DELETE ACCOUNT
+  // ------------------------------------------------------------
+
+  /// Shows confirmation dialog and deletes the account if confirmed.
+  Future<void> _showDeleteAccountDialog() async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (context) => const DeleteAccountDialog(),
+    );
+
+    if (shouldDelete != true || !mounted) return;
+
+    setState(() => _isDeletingAccount = true);
+
+    final result = await OnlineService.deleteAccount();
+
+    if (!mounted) {
+      setState(() => _isDeletingAccount = false);
+      return;
+    }
+
+    setState(() => _isDeletingAccount = false);
+
+    final messenger = ScaffoldMessenger.of(context);
+    if (result) {
+      AppSnackBar.success(messenger, 'Your account has been permanently deleted.');
+      _loadProfile();
+    } else {
+      AppSnackBar.error(messenger, 'Could not delete your account. Please try again.');
     }
   }
 
@@ -709,6 +746,14 @@ class _SettingsTabState extends State<SettingsTab> {
                             },
                             child: const Text('Manage Plan'),
                           ),
+                          if (user != null)
+                            TextButton.icon(
+                              onPressed: _isDeletingAccount ? null : _showDeleteAccountDialog,
+                              icon: const Icon(LucideIcons.trash2,
+                                  color: AppColors.danger, size: 18),
+                              label: const Text('Delete Account',
+                                  style: TextStyle(color: AppColors.danger)),
+                            ),
                         ],
                       )
                     ],

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
 import 'online_service.dart';
 import 'relay_e2e.dart';
+import 'relay_tls_trust.dart';
 
 /// RelayService (R-15) — phone side of the J-Cloud Relay.
 ///
@@ -65,6 +66,13 @@ class RelayService {
   String? _relaySessionId;
   String? _relayHost;
   int? _relayPort;
+
+  /// F-1: expected SHA-256 of the relay certificate's DER (lowercase
+  /// hex), delivered in the authenticated session-creation response
+  /// together with the relay address it belongs to. Null → the relay
+  /// connection is refused (fail closed); there is no accept-any
+  /// fallback.
+  String? _relayFingerprint;
 
   /// Per-session E2E traffic key (relay security fix #1). Received in
   /// the token-mint response from the online backend; every mux DATA
@@ -140,6 +148,20 @@ class RelayService {
     _relayHost = relayHost;
     _relayPort = relayPort.toInt();
     _relaySessionId = session['relay_session_id'].toString();
+
+    // F-1: the TLS pin must arrive in the same authenticated response
+    // that told us where the relay is. Without it we do not connect —
+    // silently trusting any certificate is no longer an option.
+    final relayFingerprint = RelayTlsTrust.normalizeFingerprint(
+      session['relay_tls_fingerprint']?.toString(),
+    );
+
+    if (relayFingerprint == null) {
+      await _shutdown();
+      return null;
+    }
+
+    _relayFingerprint = relayFingerprint;
 
     // 2. Mint the single-use phone token.
     final tokenRes = await _postOnline(
@@ -292,14 +314,27 @@ class RelayService {
   // ------------------------------------------------------------------
 
   Future<bool> _connect(String relayToken) async {
+    // Fail closed: without the backend-delivered pin there is no way
+    // to decide which certificate to trust.
+    final expectedFingerprint = _relayFingerprint;
+
+    if (expectedFingerprint == null) {
+      return false;
+    }
+
     final socket = await SecureSocket.connect(
       _relayHost!,
       _relayPort!,
       timeout: const Duration(seconds: 15),
-      // The relay serves a proper certificate in production; accept a
-      // bad one rather than bricking remote access (traffic is still
-      // protected end-to-end by TLS on both hops).
-      onBadCertificate: (_) => true,
+      // F-1: standard chain + hostname validation runs first; a
+      // CA-issued production certificate connects without this
+      // callback ever firing. When validation fails (self-signed
+      // relay cert), accept ONLY the exact certificate fingerprint
+      // delivered in the authenticated session response, and only
+      // while it is still time-valid. Mismatches and missing pins
+      // throw a HandshakeException here — never an implicit accept.
+      onBadCertificate: (cert) =>
+          RelayTlsTrust.acceptBadCertificate(cert, expectedFingerprint),
     );
 
     _socket = socket;
@@ -626,6 +661,7 @@ class RelayService {
     _e2eKey = null;
     _relayHost = null;
     _relayPort = null;
+    _relayFingerprint = null;
 
     for (final pending in _pendingStreams.values) {
       pending.fail('relay tunnel closed');
