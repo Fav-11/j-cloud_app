@@ -1,4 +1,6 @@
 // lib/screens/home_tab.dart
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -28,22 +30,59 @@ class _HomeTabState extends State<HomeTab> {
   late Future<Map<String, double>?> _storageFuture;
   late Future<List<AppFile>> _recentFilesFuture;
   late Future<ApiResult<Map<String, dynamic>>> _sysInfoFuture;
+  Timer? _systemInfoTimer;
+  Timer? _connectionTypeTimer;
+  String _connectionType = 'UNKNOWN';
+  int? _connectionLatency;
 
   @override
   void initState() {
     super.initState();
     _refreshData();
+    _updateConnectionType();
 
     // F5: when resolution reconnects the laptop, refetch instead of
     // leaving the offline placeholders on screen until a manual action.
     ApiService.connectionRestored.addListener(_onConnectionRestored);
+
+    // Periodic system info refresh (every 10 seconds) when connected
+    _systemInfoTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted && !ApiService.isOffline) {
+        setState(() {
+          _sysInfoFuture = ApiService.fetchSystemInfoResult();
+        });
+      }
+    });
+
+    // Periodic connection type and latency update (every 15 seconds)
+    _connectionTypeTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && ApiService.isConnected) {
+        _updateConnectionType();
+      }
+    });
   }
 
   @override
   void dispose() {
+    _systemInfoTimer?.cancel();
+    _connectionTypeTimer?.cancel();
     ApiService.connectionRestored.removeListener(_onConnectionRestored);
 
     super.dispose();
+  }
+
+  Future<void> _updateConnectionType() async {
+    final type = ApiService.connectionType;
+    int? latency;
+    if (ApiService.isConnected) {
+      latency = await ApiService.measureConnectionLatency();
+    }
+    if (mounted) {
+      setState(() {
+        _connectionType = type;
+        _connectionLatency = latency;
+      });
+    }
   }
 
   void _onConnectionRestored() {
@@ -274,6 +313,107 @@ class _HomeTabState extends State<HomeTab> {
     );
   }
 
+  /// Returns the appropriate icon for the connection type.
+  IconData _getConnectionIcon(String connectionType) {
+    switch (connectionType) {
+      case 'LAN':
+        return LucideIcons.wifi;
+      case 'RELAY':
+        return LucideIcons.server;
+      case 'QUICK TUNNEL':
+        return LucideIcons.cloud;
+      case 'OFFLINE':
+        return LucideIcons.monitorOff;
+      default:
+        return LucideIcons.helpCircle;
+    }
+  }
+
+  /// Builds the connection type row with type, status, and latency.
+  Widget _buildConnectionTypeRow() {
+    final isConnected = ApiService.isConnected;
+    
+    // Determine status color
+    Color statusColor;
+    String statusText;
+    
+    if (!isConnected) {
+      statusColor = AppColors.danger;
+      statusText = 'Disconnected';
+    } else {
+      statusColor = AppColors.success;
+      statusText = 'Connected';
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Connection type and status row
+        Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: statusColor.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: statusColor, width: 1),
+              ),
+              child: Text(
+                _connectionType,
+                style: TextStyle(
+                  color: statusColor,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: statusColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              statusText,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+        // Latency display
+        if (isConnected && _connectionLatency != null) ...[ 
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Icon(
+                LucideIcons.activity,
+                color: AppColors.textTertiary,
+                size: 12,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '${_connectionLatency}ms',
+                style: const TextStyle(
+                  color: AppColors.textTertiary,
+                  fontSize: 11,
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -392,8 +532,8 @@ class _HomeTabState extends State<HomeTab> {
                               color: AppColors.background,
                               borderRadius: BorderRadius.circular(12),
                             ),
-                            child: const Icon(
-                              LucideIcons.monitor,
+                            child: Icon(
+                              _getConnectionIcon(_connectionType),
                               color: AppColors.accent,
                               size: 23,
                             ),
@@ -414,10 +554,7 @@ class _HomeTabState extends State<HomeTab> {
                                   ),
                                 ),
                                 const SizedBox(height: 5),
-                                _buildConnectionPill(
-                                  compact: false,
-                                  status: _statusFor(snapshot),
-                                ),
+                                _buildConnectionTypeRow(),
                                 if (_statusFor(snapshot) ==
                                     ServerStatus.unreachable)
                                   _buildWakeButton(),
@@ -467,6 +604,156 @@ class _HomeTabState extends State<HomeTab> {
                       usedGb: used,
                       totalGb: total,
                       hasData: hasData,
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 28),
+
+                // =========================================================
+                // SYSTEM INFORMATION
+                // =========================================================
+
+                const _SectionTitle(
+                  title: 'System Information',
+                ),
+
+                const SizedBox(height: 10),
+
+                FutureBuilder<ApiResult<Map<String, dynamic>>>(
+                  future: _sysInfoFuture,
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState == ConnectionState.waiting) {
+                      return const ContainerSkeleton(
+                        height: 300,
+                      );
+                    }
+
+                    if (!snapshot.hasData || snapshot.data == null) {
+                      return _SystemInfoErrorCard();
+                    }
+
+                    final result = snapshot.data!;
+                    
+                    if (result.isFailure) {
+                      return _SystemInfoErrorCard(
+                        message: result.failure?.message,
+                      );
+                    }
+
+                    final data = result.data!;
+                    final cpu = data['cpu'] as Map<String, dynamic>? ?? {};
+                    final ram = data['ram'] as Map<String, dynamic>? ?? {};
+                    final disk = data['disk'] as List<dynamic>? ?? [];
+                    final windows = data['windows'] as Map<String, dynamic>? ?? {};
+
+                    return Column(
+                      children: [
+                        // CPU Card
+                        _SystemInfoCard(
+                          icon: LucideIcons.cpu,
+                          title: 'CPU',
+                          children: [
+                            _SystemInfoRow(
+                              label: 'Model',
+                              value: cpu['model']?.toString() ?? 'Unknown',
+                            ),
+                            _SystemInfoRow(
+                              label: 'Usage',
+                              value: '${(cpu['usage_percent'] ?? 0).toStringAsFixed(1)}%',
+                              trailing: LinearProgressIndicator(
+                                value: ((cpu['usage_percent'] ?? 0) / 100).clamp(0.0, 1.0),
+                                backgroundColor: AppColors.background,
+                                valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
+                                minHeight: 6,
+                              ),
+                            ),
+                            _SystemInfoRow(
+                              label: 'Cores',
+                              value: cpu['cores_logical'] != null
+                                  ? '${cpu['cores_physical'] ?? cpu['cores_logical']} cores / ${cpu['cores_logical']} threads'
+                                  : 'Unknown',
+                            ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 12),
+
+                        // RAM Card
+                        _SystemInfoCard(
+                          icon: LucideIcons.hardDrive,
+                          title: 'RAM',
+                          children: [
+                            _SystemInfoRow(
+                              label: 'Total',
+                              value: _formatBytes(ram['total_bytes'] ?? 0),
+                            ),
+                            _SystemInfoRow(
+                              label: 'Used',
+                              value: _formatBytes(ram['used_bytes'] ?? 0),
+                            ),
+                            _SystemInfoRow(
+                              label: 'Available',
+                              value: _formatBytes(ram['available_bytes'] ?? 0),
+                            ),
+                            _SystemInfoRow(
+                              label: 'Usage',
+                              value: '${(ram['usage_percent'] ?? 0).toStringAsFixed(1)}%',
+                              trailing: LinearProgressIndicator(
+                                value: ((ram['usage_percent'] ?? 0) / 100).clamp(0.0, 1.0),
+                                backgroundColor: AppColors.background,
+                                valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
+                                minHeight: 6,
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 12),
+
+                        // Disk Card(s)
+                        if (disk.isNotEmpty) ...[
+                          _SystemInfoCard(
+                            icon: LucideIcons.database,
+                            title: 'Storage',
+                            children: [
+                              for (final d in disk)
+                                _DiskInfoRow(
+                                  label: (d['mountpoint'] ?? d['device'] ?? 'Drive').toString(),
+                                  total: _formatBytes(d['total_bytes'] ?? 0),
+                                  used: _formatBytes(d['used_bytes'] ?? 0),
+                                  free: _formatBytes(d['free_bytes'] ?? 0),
+                                  usagePercent: (d['usage_percent'] ?? 0).toDouble(),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+
+                        // Windows Info Card
+                        _SystemInfoCard(
+                          icon: LucideIcons.monitor,
+                          title: 'Windows',
+                          children: [
+                            _SystemInfoRow(
+                              label: 'Version',
+                              value: windows['version']?.toString() ?? 'Unknown',
+                            ),
+                            _SystemInfoRow(
+                              label: 'Build',
+                              value: windows['build']?.toString() ?? 'Unknown',
+                            ),
+                            _SystemInfoRow(
+                              label: 'Edition',
+                              value: windows['edition']?.toString() ?? 'Unknown',
+                            ),
+                            _SystemInfoRow(
+                              label: 'Device Name',
+                              value: windows['computer_name']?.toString() ?? 'Unknown',
+                            ),
+                          ],
+                        ),
+                      ],
                     );
                   },
                 ),
@@ -997,6 +1284,265 @@ class ContainerSkeleton extends StatelessWidget {
         borderRadius: BorderRadius.circular(
           AppRadius.lg,
         ),
+      ),
+    );
+  }
+}
+
+// =============================================================
+// SYSTEM INFO HELPERS
+// =============================================================
+
+String _formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+}
+
+// =============================================================
+// SYSTEM INFO CARD
+// =============================================================
+
+class _SystemInfoCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final List<Widget> children;
+
+  const _SystemInfoCard({
+    required this.icon,
+    required this.title,
+    required this.children,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppColors.divider,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: AppColors.background,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(
+                  icon,
+                  color: AppColors.accent,
+                  size: 18,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                title,
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ...children,
+        ],
+      ),
+    );
+  }
+}
+
+// =============================================================
+// SYSTEM INFO ROW
+// =============================================================
+
+class _SystemInfoRow extends StatelessWidget {
+  final String label;
+  final String value;
+  final Widget? trailing;
+
+  const _SystemInfoRow({
+    required this.label,
+    required this.value,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 2,
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (trailing != null) ...[
+                  SizedBox(
+                    width: 80,
+                    child: trailing!,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Text(
+                  value,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  textAlign: TextAlign.end,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// =============================================================
+// DISK INFO ROW
+// =============================================================
+
+class _DiskInfoRow extends StatelessWidget {
+  final String label;
+  final String total;
+  final String used;
+  final String free;
+  final double usagePercent;
+
+  const _DiskInfoRow({
+    required this.label,
+    required this.total,
+    required this.used,
+    required this.free,
+    required this.usagePercent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              flex: 2,
+              child: Text(
+                label,
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            Expanded(
+              flex: 3,
+              child: Text(
+                '$used / $total',
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+                textAlign: TextAlign.end,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        LinearProgressIndicator(
+          value: (usagePercent / 100).clamp(0.0, 1.0),
+          backgroundColor: AppColors.background,
+          valueColor: AlwaysStoppedAnimation<Color>(
+            usagePercent > 90 ? Colors.redAccent : AppColors.accent,
+          ),
+          minHeight: 6,
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+}
+
+// =============================================================
+// SYSTEM INFO ERROR CARD
+// =============================================================
+
+class _SystemInfoErrorCard extends StatelessWidget {
+  final String? message;
+
+  const _SystemInfoErrorCard({
+    this.message,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppColors.divider,
+        ),
+      ),
+      child: Column(
+        children: [
+          Icon(
+            LucideIcons.alertTriangle,
+            color: Colors.redAccent,
+            size: 32,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Unable to load system information',
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          if (message != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              message!,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 12,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ],
       ),
     );
   }

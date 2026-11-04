@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/app_file.dart';
+import '../models/system_info.dart';
 import '../utils/app_log.dart';
 import 'connectivity_service.dart';
 import 'laptop_trust.dart';
@@ -338,6 +339,27 @@ class ApiService {
 
   static String get connectionMode => _connectionMode;
 
+  /// Detailed connection type for UI display.
+  /// Returns: 'LAN', 'RELAY', 'QUICK TUNNEL', 'OFFLINE', or 'UNKNOWN'
+  static String get connectionType {
+    switch (_connectionMode) {
+      case 'local':
+        return 'LAN';
+      case 'remote':
+        // Check if using Cloudflare tunnel (https) or relay (local proxy)
+        if (_baseUrl.startsWith('https://')) {
+          return 'QUICK TUNNEL';
+        } else if (_baseUrl.startsWith('http://127.0.0.1') || _baseUrl.startsWith('http://localhost')) {
+          return 'RELAY';
+        }
+        return 'REMOTE';
+      case 'offline':
+        return 'OFFLINE';
+      default:
+        return 'UNKNOWN';
+    }
+  }
+
   /// True while a laptop address is usable.
   static bool get isConnected => _connectionMode != 'offline';
 
@@ -588,6 +610,27 @@ class ApiService {
     if (_connectionMode == 'offline') return false;
 
     return _checkHealth(_baseUrl);
+  }
+
+  /// Measures the connection latency to the active laptop endpoint.
+  /// Returns latency in milliseconds, or null if offline/failed.
+  static Future<int?> measureConnectionLatency() async {
+    if (_connectionMode == 'offline' || _baseUrl.isEmpty) return null;
+
+    try {
+      final stopwatch = Stopwatch()..start();
+      final res = await _pooled.get(
+        Uri.parse('$_baseUrl/api/v1/health'),
+      ).timeout(const Duration(seconds: 5));
+      stopwatch.stop();
+
+      if (res.statusCode == 200) {
+        return stopwatch.elapsedMilliseconds;
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
   }
 
   static Future<String?> discoverLaptop() async {
@@ -3196,6 +3239,183 @@ class ApiService {
   }
 
   // ------------------------------------------------------------
+  // COPY FILES/FOLDERS
+  // ------------------------------------------------------------
+
+  static Future<ApiResult<Map<String, dynamic>>> copyFilesResult({
+    required List<String> sourcePaths,
+    required String destinationDirectory,
+    String conflictResolution = 'rename',
+  }) async {
+    try {
+      final res = await _pooled.post(
+        Uri.parse(
+          '$_baseUrl/api/v1/files/copy',
+        ),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'source_paths': sourcePaths,
+          'destination_directory': destinationDirectory,
+          'conflict_resolution': conflictResolution,
+        }),
+      ).timeout(const Duration(seconds: 60));
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<Map<String, dynamic>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+
+        if (decoded is Map<String, dynamic>) {
+          return ApiResult<Map<String, dynamic>>.success(decoded);
+        }
+
+        return ApiResult<Map<String, dynamic>>.error(
+          FailureKind.malformedResponse,
+          defaultMessageFor(FailureKind.malformedResponse),
+          scope: ApiScope.laptop,
+          statusCode: res.statusCode,
+        );
+      }
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Copy files error -> $e',
+        );
+      }
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Legacy shape. Prefer [copyFilesResult].
+  static Future<bool> copyFiles({
+    required List<String> sourcePaths,
+    required String destinationDirectory,
+    String conflictResolution = 'rename',
+  }) async {
+    final result = await copyFilesResult(
+      sourcePaths: sourcePaths,
+      destinationDirectory: destinationDirectory,
+      conflictResolution: conflictResolution,
+    );
+
+    return result.isSuccess;
+  }
+
+  // ------------------------------------------------------------
+  // MOVE FILES/FOLDERS
+  // ------------------------------------------------------------
+
+  static Future<ApiResult<Map<String, dynamic>>> moveFilesResult({
+    required List<String> sourcePaths,
+    required String destinationDirectory,
+    String conflictResolution = 'rename',
+  }) async {
+    try {
+      final res = await _pooled.post(
+        Uri.parse(
+          '$_baseUrl/api/v1/files/move',
+        ),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'source_paths': sourcePaths,
+          'destination_directory': destinationDirectory,
+          'conflict_resolution': conflictResolution,
+        }),
+      ).timeout(const Duration(seconds: 60));
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<Map<String, dynamic>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+
+        if (decoded is Map<String, dynamic>) {
+          return ApiResult<Map<String, dynamic>>.success(decoded);
+        }
+
+        return ApiResult<Map<String, dynamic>>.error(
+          FailureKind.malformedResponse,
+          defaultMessageFor(FailureKind.malformedResponse),
+          scope: ApiScope.laptop,
+          statusCode: res.statusCode,
+        );
+      }
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        print(
+          'ApiService: Move files error -> $e',
+        );
+      }
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Legacy shape. Prefer [moveFilesResult].
+  static Future<bool> moveFiles({
+    required List<String> sourcePaths,
+    required String destinationDirectory,
+    String conflictResolution = 'rename',
+  }) async {
+    final result = await moveFilesResult(
+      sourcePaths: sourcePaths,
+      destinationDirectory: destinationDirectory,
+      conflictResolution: conflictResolution,
+    );
+
+    return result.isSuccess;
+  }
+
+  // ------------------------------------------------------------
+  // COPY OR MOVE FILES/FOLDERS (combined for clipboard paste)
+  // ------------------------------------------------------------
+
+  static Future<ApiResult<Map<String, dynamic>>> copyOrMoveFiles({
+    required List<String> sourcePaths,
+    required String destinationDirectory,
+    required String operation, // 'copy' or 'move'
+    String conflictResolution = 'rename',
+  }) async {
+    if (operation == 'copy') {
+      return copyFilesResult(
+        sourcePaths: sourcePaths,
+        destinationDirectory: destinationDirectory,
+        conflictResolution: conflictResolution,
+      );
+    } else {
+      return moveFilesResult(
+        sourcePaths: sourcePaths,
+        destinationDirectory: destinationDirectory,
+        conflictResolution: conflictResolution,
+      );
+    }
+  }
+
+  // ------------------------------------------------------------
   // STORAGE
   // ------------------------------------------------------------
 
@@ -3394,6 +3614,29 @@ class ApiService {
     final result = await fetchSystemInfoResult();
 
     return result.isSuccess ? result.data : null;
+  }
+
+  /// Typed version returning [SystemInfo] model.
+  static Future<ApiResult<SystemInfo>> fetchSystemInfoTyped() async {
+    final result = await fetchSystemInfoResult();
+
+    if (result.isFailure) {
+      return ApiResult<SystemInfo>.failure(result.failure!);
+    }
+
+    try {
+      final systemInfo = SystemInfo.fromJson(result.data!);
+      return ApiResult<SystemInfo>.success(systemInfo);
+    } catch (e) {
+      if (kDebugMode) {
+        print('ApiService: Parse system info error -> $e');
+      }
+      return ApiResult<SystemInfo>.error(
+        FailureKind.malformedResponse,
+        defaultMessageFor(FailureKind.malformedResponse),
+        scope: ApiScope.laptop,
+      );
+    }
   }
 
   // ------------------------------------------------------------

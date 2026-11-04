@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import '../models/app_file.dart';
 import '../models/api_result.dart';
 import '../services/api_service.dart';
+import '../services/file_clipboard.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
@@ -105,10 +106,135 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   /// Whether the laptop returned real paging metadata. See PagedFiles.
   bool _serverPaginated = false;
 
+  // ------------------------------------------------------------
+  // SELECTION MODE (F2: Copy/Cut/Paste)
+  // ------------------------------------------------------------
+  bool _selectionMode = false;
+  final Set<String> _selectedPaths = <String>{};
+  final FileClipboard _clipboard = FileClipboard();
+
   @override
   void initState() {
     super.initState();
     _loadFirstPage();
+    // Listen to clipboard changes to update paste button state
+    _clipboard.addListener(_onClipboardChanged);
+  }
+
+  @override
+  void dispose() {
+    _clipboard.removeListener(_onClipboardChanged);
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _onClipboardChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _toggleSelectionMode(bool enabled) {
+    setState(() {
+      _selectionMode = enabled;
+      if (!enabled) {
+        _selectedPaths.clear();
+      }
+    });
+  }
+
+  void _toggleSelection(String path) {
+    setState(() {
+      if (_selectedPaths.contains(path)) {
+        _selectedPaths.remove(path);
+      } else {
+        _selectedPaths.add(path);
+      }
+      // Exit selection mode if nothing selected
+      if (_selectedPaths.isEmpty) {
+        _selectionMode = false;
+      }
+    });
+  }
+
+  void _selectAll() {
+    setState(() {
+      _selectedPaths.clear();
+      for (final file in _filteredFiles) {
+        _selectedPaths.add(file.path);
+      }
+    });
+  }
+
+  void _clearSelection() {
+    setState(() {
+      _selectedPaths.clear();
+      _selectionMode = false;
+    });
+  }
+
+  Future<void> _copySelected() async {
+    if (_selectedPaths.isEmpty) return;
+    final files = _loaded.where((f) => _selectedPaths.contains(f.path)).toList();
+    _clipboard.copy(files);
+    _clearSelection();
+    if (mounted) {
+      AppSnackBar.show(ScaffoldMessenger.of(context), 'Copied ${files.length} item(s)');
+    }
+  }
+
+  Future<void> _cutSelected() async {
+    if (_selectedPaths.isEmpty) return;
+    final files = _loaded.where((f) => _selectedPaths.contains(f.path)).toList();
+    _clipboard.cut(files);
+    _clearSelection();
+    if (mounted) {
+      AppSnackBar.show(ScaffoldMessenger.of(context), 'Cut ${files.length} item(s)');
+    }
+  }
+
+  Future<void> _paste() async {
+    if (!_clipboard.hasItems) return;
+
+    final destinationDirectory = widget.directoryPath ?? '';
+    final isCut = _clipboard.operation == ClipboardOperation.cut;
+
+    // Show progress dialog
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => const Center(
+        child: CircularProgressIndicator(),
+      ),
+    );
+
+    try {
+      final results = await ApiService.copyOrMoveFiles(
+        sourcePaths: _clipboard.items.map((f) => f.path).toList(),
+        destinationDirectory: destinationDirectory,
+        operation: isCut ? 'move' : 'copy',
+      );
+
+      if (!mounted) return;
+      Navigator.of(context).pop(); // Close progress dialog
+
+      if (results.isSuccess) {
+        _clipboard.clear();
+        _loadFiles(); // Refresh the file list
+        if (mounted) {
+          AppSnackBar.show(ScaffoldMessenger.of(context), isCut ? 'Moved successfully' : 'Copied successfully');
+        }
+      } else {
+        if (mounted) {
+          AppSnackBar.show(ScaffoldMessenger.of(context), 'Paste failed: ${results.failure?.message ?? 'Unknown error'}');
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      AppSnackBar.show(ScaffoldMessenger.of(context), 'Paste failed: $e');
+    }
   }
 
   /// Reload from page one. Kept as the single refresh entry point
@@ -244,11 +370,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     }
   }
 
-  @override
-  void dispose() {
-    _searchDebounce?.cancel();
-    _searchController.dispose();
-    super.dispose();
+  /// The filtered and sorted list of files.
+  List<AppFile> get _filteredFiles {
+    return _applyControls(_loaded);
   }
 
   /// Apply search + sort to the server-provided list.
@@ -678,52 +802,157 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
   /// One grid cell. Mirrors FileListItem's visual language.
   Widget _buildGridCell(AppFile item) {
-    return InkWell(
-      onTap: () => _openItem(item),
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      child: Container(
-        padding: const EdgeInsets.all(AppSpacing.sm),
-        decoration: BoxDecoration(
-          color: AppColors.surface,
+    final isSelected = _selectionMode && _selectedPaths.contains(item.path);
+    
+    return Stack(
+      children: [
+        InkWell(
+          onTap: () {
+            if (_selectionMode) {
+              _toggleSelection(item.path);
+            } else {
+              _openItem(item);
+            }
+          },
+          onLongPress: () {
+            if (!_selectionMode) {
+              _toggleSelectionMode(true);
+              _toggleSelection(item.path);
+            }
+          },
           borderRadius: BorderRadius.circular(AppRadius.md),
-          border: Border.all(color: AppColors.divider),
+          child: Container(
+            padding: const EdgeInsets.all(AppSpacing.sm),
+            decoration: BoxDecoration(
+              color: isSelected ? AppColors.accent.withValues(alpha: 0.15) : AppColors.surface,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border.all(
+                color: isSelected ? AppColors.accent : AppColors.divider,
+                width: isSelected ? 2 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Center(
+                    child: Icon(
+                      getFileIcon(item),
+                      color: isSelected
+                          ? AppColors.accent
+                          : fileTypeStyle(item.name, isFolder: item.isFolder).color,
+                      size: 34,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  item.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  item.isFolder ? 'Folder' : item.formattedSize,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textTertiary,
+                    fontSize: 10,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Center(
-                child: Icon(
-                  getFileIcon(item),
-                  color: fileTypeStyle(item.name, isFolder: item.isFolder).color,
-                  size: 34,
+        if (_selectionMode)
+          Positioned(
+            top: 4,
+            right: 4,
+            child: Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                color: isSelected ? AppColors.accent : AppColors.surface,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(
+                  color: isSelected ? AppColors.accent : AppColors.textTertiary,
+                  width: 2,
                 ),
               ),
+              child: isSelected
+                  ? const Icon(
+                      LucideIcons.check,
+                      color: Colors.black,
+                      size: 14,
+                    )
+                  : null,
             ),
-            const SizedBox(height: 6),
-            Text(
-              item.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
+          ),
+      ],
+    );
+  }
+
+  /// A list item with selection support.
+  Widget _buildSelectableListItem(AppFile item, bool isSelected) {
+    return Stack(
+      children: [
+        InkWell(
+          onTap: () {
+            if (_selectionMode) {
+              _toggleSelection(item.path);
+            } else {
+              _openItem(item);
+            }
+          },
+          onLongPress: () {
+            if (!_selectionMode) {
+              _toggleSelectionMode(true);
+              _toggleSelection(item.path);
+            }
+          },
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          child: Container(
+            color: isSelected ? AppColors.accent.withValues(alpha: 0.1) : Colors.transparent,
+            child: FileListItem(
+              file: item,
+              onTap: () {}, // Handled by InkWell
             ),
-            const SizedBox(height: 2),
-            Text(
-              item.isFolder ? 'Folder' : item.formattedSize,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: AppColors.textTertiary,
-                fontSize: 10,
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
+        if (_selectionMode)
+          Positioned(
+            left: 4,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: isSelected ? AppColors.accent : AppColors.surface,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(
+                    color: isSelected ? AppColors.accent : AppColors.textTertiary,
+                    width: 2,
+                  ),
+                ),
+                child: isSelected
+                    ? const Icon(
+                        LucideIcons.check,
+                        color: Colors.black,
+                        size: 14,
+                      )
+                    : null,
+              ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -890,44 +1119,100 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     }
   }
 
+  PreferredSizeWidget _buildDefaultAppBar() {
+    final hasClipboardItems = _clipboard.hasItems;
+    
+    return AppBar(
+      primary: !widget.embedded,
+      automaticallyImplyLeading: false,
+      backgroundColor: AppColors.background,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      leading: widget.embedded
+          ? null
+          : IconButton(
+              tooltip: 'Back',
+              icon: const Icon(LucideIcons.arrowLeft, color: AppColors.accent),
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+      title: Tooltip(
+        message: widget.embedded ? 'Files' : widget.displayName,
+        child: Text(
+          widget.embedded ? 'Files' : widget.displayName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: AppColors.textPrimary,
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+      actions: hasClipboardItems
+          ? [
+              IconButton(
+                tooltip: 'Paste',
+                icon: const Icon(LucideIcons.clipboard, color: AppColors.accent),
+                onPressed: _paste,
+              ),
+            ]
+          : null,
+      bottom: PreferredSize(
+        preferredSize: const Size.fromHeight(72),
+        child: _buildControlsBar(),
+      ),
+    );
+  }
+
+  PreferredSizeWidget _buildSelectionAppBar() {
+    return AppBar(
+      primary: !widget.embedded,
+      automaticallyImplyLeading: false,
+      backgroundColor: AppColors.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      leading: IconButton(
+        tooltip: 'Cancel selection',
+        icon: const Icon(LucideIcons.x, color: AppColors.accent),
+        onPressed: _clearSelection,
+      ),
+      title: Text(
+        '${_selectedPaths.length} selected',
+        style: const TextStyle(
+          color: AppColors.textPrimary,
+          fontSize: 20,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      actions: [
+        IconButton(
+          tooltip: 'Select all',
+          icon: const Icon(LucideIcons.checkSquare, color: AppColors.accent),
+          onPressed: _selectAll,
+        ),
+        IconButton(
+          tooltip: 'Copy',
+          icon: const Icon(LucideIcons.copy, color: AppColors.accent),
+          onPressed: _selectedPaths.isEmpty ? null : _copySelected,
+        ),
+        IconButton(
+          tooltip: 'Cut',
+          icon: const Icon(LucideIcons.scissors, color: AppColors.accent),
+          onPressed: _selectedPaths.isEmpty ? null : _cutSelected,
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
       // The root shell already owns the safe-area inset for embedded tabs.
       // Standalone folder routes reserve the phone status bar themselves.
-      appBar: AppBar(
-        primary: !widget.embedded,
-        automaticallyImplyLeading: false,
-        backgroundColor: AppColors.background,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        leading: widget.embedded
-            ? null
-            : IconButton(
-                tooltip: 'Back',
-                icon: const Icon(LucideIcons.arrowLeft, color: AppColors.accent),
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-        title: Tooltip(
-          message: widget.embedded ? 'Files' : widget.displayName,
-          child: Text(
-            widget.embedded ? 'Files' : widget.displayName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: AppColors.textPrimary,
-              fontSize: 20,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(72),
-          child: _buildControlsBar(),
-        ),
-      ),
+      appBar: _selectionMode ? _buildSelectionAppBar() : _buildDefaultAppBar(),
       floatingActionButton: ValueListenableBuilder<List<TransferTask>>(
         valueListenable: TransferManager.instance.tasks,
         builder: (context, transfers, _) {
@@ -1098,14 +1383,12 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                             },
                             itemBuilder: (context, i) {
                               final item = controlled[i];
+                              final isSelected = _selectionMode && _selectedPaths.contains(item.path);
 
                               return EntranceItem(
                                 index: i,
                                 child: PressableScale(
-                                  child: FileListItem(
-                                    file: item,
-                                    onTap: () => _openItem(item),
-                                  ),
+                                  child: _buildSelectableListItem(item, isSelected),
                                 ),
                               );
                             },
