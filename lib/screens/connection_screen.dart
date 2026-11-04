@@ -136,7 +136,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Text(
-                  'My Cloud',
+                  'J-Cloud',
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
                 const SizedBox(height: AppSpacing.md),
@@ -151,11 +151,6 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: AppSpacing.sm),
-                  Text(
-                    'Checking your local network and remote connection.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                    textAlign: TextAlign.center,
-                  ),
                 ],
                 if (!_connecting &&
                     _connectionMode != null &&
