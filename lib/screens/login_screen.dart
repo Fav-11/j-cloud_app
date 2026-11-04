@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../widgets/brand_icon.dart';
+import '../widgets/entrance_item.dart';
+import '../widgets/pressable_scale.dart';
 import '../services/api_service.dart';
 import '../services/cloud/google_drive_service.dart';
 import '../theme/app_colors.dart';
@@ -232,9 +234,14 @@ class _LoginScreenState extends State<LoginScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Image.asset(
-                  'assets/brand/jc_logo.png',
-                  height: 120,
+                // One subtle arrival for the whole auth column (one
+                // shot, zero stagger, transform+opacity only).
+                EntranceItem(
+                  index: 0,
+                  child: Image.asset(
+                    'assets/brand/jc_logo.png',
+                    height: 120,
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.md),
                 Text(
@@ -324,55 +331,64 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.xl),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.accent,
-                    foregroundColor: AppColors.onAccent,
-                  ),
-                  onPressed: _isLoading ? null : _submit,
-                  child: _isLoading
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Color.fromARGB(255, 0, 0, 0),
+                // Press compress in the app motion language; the raw
+                // Listener wrapper never competes with the button for
+                // taps and leaves the disabled state alone.
+                PressableScale(
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.accent,
+                      foregroundColor: AppColors.onAccent,
+                    ),
+                    onPressed: _isLoading ? null : _submit,
+                    child: _isLoading
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Color.fromARGB(255, 0, 0, 0),
+                            ),
+                          )
+                        : Text(
+                            _isRegistering ? 'CREATE ACCOUNT' : 'SIGN IN',
                           ),
-                        )
-                      : Text(
-                          _isRegistering ? 'CREATE ACCOUNT' : 'SIGN IN',
-                        ),
+                  ),
                 ),
                 // F7: sign in or create an account with Google.
                 const SizedBox(height: AppSpacing.md),
-                OutlinedButton.icon(
-                  onPressed: _isLoading ? null : _continueWithGoogle,
-                  icon: const BrandIcon(brand: AppBrand.google),
-                  label: const Text(
-                    'CONTINUE WITH GOOGLE',
-                    style: TextStyle(color: AppColors.textPrimary),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: AppColors.accent),
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+                PressableScale(
+                  child: OutlinedButton.icon(
+                    onPressed: _isLoading ? null : _continueWithGoogle,
+                    icon: const BrandIcon(brand: AppBrand.google),
+                    label: const Text(
+                      'CONTINUE WITH GOOGLE',
+                      style: TextStyle(color: AppColors.textPrimary),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: AppColors.accent),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
                   ),
                 ),
                 const SizedBox(height: AppSpacing.lg),
-                TextButton(
-                  onPressed: _isLoading
-                      ? null
-                      : () {
-                          setState(() {
-                            _isRegistering = !_isRegistering;
-                            _errorMessage = null;
-                          });
-                        },
-                  child: Text(
-                    _isRegistering
-                        ? 'Already have an account? Sign In'
-                        : 'Don\'t have an account? Register',
-                    style: const TextStyle(
-                      color: AppColors.accent,
+                PressableScale(
+                  child: TextButton(
+                    onPressed: _isLoading
+                        ? null
+                        : () {
+                            setState(() {
+                              _isRegistering = !_isRegistering;
+                              _errorMessage = null;
+                            });
+                          },
+                    child: Text(
+                      _isRegistering
+                          ? 'Already have an account? Sign In'
+                          : 'Don\'t have an account? Register',
+                      style: const TextStyle(
+                        color: AppColors.accent,
+                      ),
                     ),
                   ),
                 ),

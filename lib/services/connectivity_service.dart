@@ -87,6 +87,20 @@ class ConnectivityService with WidgetsBindingObserver {
   /// Item 3A: interface availability is not proof of laptop reachability.
   bool phoneNetworkAvailable = true;
 
+  /// F5: true when the phone currently has a local-network transport.
+  /// Resolution uses this to skip the LAN sweep on mobile data or
+  /// airplane mode. When nothing has been observed yet it returns true,
+  /// so behaviour is unchanged until the connectivity stream has run.
+  bool get onWifi {
+    final results = _lastNetwork;
+
+    if (results == null) return true;
+
+    return results.any(
+      (r) => r == ConnectivityResult.wifi || r == ConnectivityResult.ethernet,
+    );
+  }
+
   /// Guards against overlapping resolutions. A resolve is a
   /// multi-step network operation (saved address, then LAN sweep,
   /// then remote) and can take seconds. Without this, a resume event
@@ -334,10 +348,42 @@ class ConnectivityService with WidgetsBindingObserver {
     _verifyTimer = Timer.periodic(_verifyInterval, (_) {
       if (!_started) return;
 
-      // Re-resolving a working connection is a cheap no-op when the
-      // address is still valid, and it is the only thing that
-      // catches the laptop moving to a new LAN IP.
-      unawaited(recheck(reason: 'periodic verify'));
+      // F8: while connected the answer is almost always "nothing changed",
+      // so first probe the current address with ONE health request.
+      // A full resolve (saved address, LAN sweep, subscription) now runs
+      // only when that probe says the laptop is gone - which is exactly
+      // the laptop-moving case it exists to catch.
+      unawaited(_verifyCheaply());
     });
+  }
+
+  Future<void> _verifyCheaply() async {
+    if (_resolving) return;
+
+    if (!ApiService.isConnected) {
+      await recheck(reason: 'periodic verify');
+      return;
+    }
+
+    _resolving = true;
+
+    try {
+      if (await ApiService.quickReachabilityProbe()) {
+        // Nothing moved; skip the full resolve this tick.
+        return;
+      }
+
+      if (kDebugMode) {
+        debugPrint('MY CLOUD: Periodic probe failed; escalating to resolve.');
+      }
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('MY CLOUD: Periodic probe threw → $error');
+      }
+    } finally {
+      _resolving = false;
+    }
+
+    await recheck(reason: 'periodic verify (probe failed)');
   }
 }

@@ -1,5 +1,6 @@
 // lib/screens/file_browser_screen.dart
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -14,7 +15,10 @@ import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../utils/file_type_style.dart';
 import '../widgets/app_snack_bar.dart';
+import '../widgets/delayed_spinner.dart';
+import '../widgets/entrance_item.dart';
 import '../widgets/file_list_item.dart';
+import '../widgets/pressable_scale.dart';
 import '../widgets/upgrade_dialog.dart';
 import 'file_details_sheet.dart';
 
@@ -61,6 +65,19 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   _FileSort _sort = _FileSort.name;
   bool _sortAscending = true;
   bool _gridView = false;
+
+  // F7: apply the search/sort work once per change, not once per build.
+  // The held server list only changes through the page loaders, so a
+  // monotonically bumped version compared against a remembered version
+  // is enough to invalidate the cache.
+  int _sourceVersion = 0;
+  int _controlsCachedVersion = -1;
+  String _controlsCacheKey = '';
+  List<AppFile>? _controlsCache;
+
+  // F7: the multi-page auto-load a search or sort triggers starts only
+  // after a short pause in typing, not on the first keystroke.
+  Timer? _searchDebounce;
 
   // ------------------------------------------------------------
   // PAGINATION
@@ -126,6 +143,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         _loaded = <AppFile>[];
         _total = 0;
         _nextOffset = 0;
+        _sourceVersion++;
         _serverPaginated = false;
         return;
       }
@@ -136,6 +154,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       _loaded = page.items;
       _total = page.total;
       _nextOffset = page.items.length;
+      _sourceVersion++;
       _serverPaginated = page.serverPaginated;
     });
 
@@ -174,6 +193,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       _loaded = <AppFile>[..._loaded, ...page.items];
       _total = page.total;
       _nextOffset += page.items.length;
+      _sourceVersion++;
       _serverPaginated = page.serverPaginated;
     });
   }
@@ -226,6 +246,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -598,7 +619,15 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         controller: _searchController,
         onChanged: (v) {
           setState(() => _searchQuery = v);
-          _afterControlsChanged();
+
+          // F7: filtering the already-held list is cheap and stays
+          // immediate so typing feels live, but the multi-page
+          // auto-load it can trigger waits for a short pause instead
+          // of firing on the first keystroke.
+          _searchDebounce?.cancel();
+          _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+            if (mounted) _afterControlsChanged();
+          });
         },
         style: const TextStyle(color: AppColors.textPrimary, fontSize: 14),
         decoration: InputDecoration(
@@ -938,17 +967,28 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         },
       ),
       body: !_initialLoaded
-          ? const Center(
-              child: CircularProgressIndicator(
-                color: AppColors.accent,
-              ),
-            )
+          ? const Center(child: DelayedSpinner())
           : Builder(
               builder: (context) {
                 final items = _loaded;
 
-                // Search + sort applied client-side to the server list.
-                final controlled = _applyControls(items);
+                // Search + sort applied client-side to the server list,
+                // but only when something actually changed (F7): the
+                // item version bumped by a page load, or a search/sort
+                // edit. Without this, every frame re-filtered and
+                // re-sorted up to _maxAutoLoad entries.
+                final cacheKey =
+                    '$_sort|$_sortAscending|${_searchQuery.trim().toLowerCase()}';
+
+                if (_controlsCache == null ||
+                    _controlsCachedVersion != _sourceVersion ||
+                    _controlsCacheKey != cacheKey) {
+                  _controlsCache = _applyControls(items);
+                  _controlsCachedVersion = _sourceVersion;
+                  _controlsCacheKey = cacheKey;
+                }
+
+                final controlled = _controlsCache!;
 
                 return RefreshIndicator(
                   onRefresh: () async {
@@ -980,27 +1020,30 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                               AppSpacing.xl,
                               100,
                             ),
-                            child: Center(
-                              child: Column(
-                                children: [
-                                  Icon(
-                                    _searchQuery.isEmpty
-                                        ? LucideIcons.folderOpen
-                                        : LucideIcons.searchX,
-                                    color: AppColors.textTertiary,
-                                    size: 40,
-                                  ),
-                                  const SizedBox(height: AppSpacing.md),
-                                  Text(
-                                    _searchQuery.isEmpty
-                                        ? 'This folder is empty'
-                                        : 'No files match "$_searchQuery"',
-                                    style: const TextStyle(
-                                      color: AppColors.textSecondary,
-                                      fontSize: 13,
+                            child: EntranceItem(
+                              index: 0,
+                              child: Center(
+                                child: Column(
+                                  children: [
+                                    Icon(
+                                      _searchQuery.isEmpty
+                                          ? LucideIcons.folderOpen
+                                          : LucideIcons.searchX,
+                                      color: AppColors.textTertiary,
+                                      size: 40,
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(height: AppSpacing.md),
+                                    Text(
+                                      _searchQuery.isEmpty
+                                          ? 'This folder is empty'
+                                          : 'No files match "$_searchQuery"',
+                                      style: const TextStyle(
+                                        color: AppColors.textSecondary,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -1024,7 +1067,12 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                             ),
                             delegate: SliverChildBuilderDelegate(
                               (context, i) {
-                                return _buildGridCell(controlled[i]);
+                                return EntranceItem(
+                                  index: i,
+                                  child: PressableScale(
+                                    child: _buildGridCell(controlled[i]),
+                                  ),
+                                );
                               },
                               childCount: controlled.length,
                             ),
@@ -1051,9 +1099,14 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                             itemBuilder: (context, i) {
                               final item = controlled[i];
 
-                              return FileListItem(
-                                file: item,
-                                onTap: () => _openItem(item),
+                              return EntranceItem(
+                                index: i,
+                                child: PressableScale(
+                                  child: FileListItem(
+                                    file: item,
+                                    onTap: () => _openItem(item),
+                                  ),
+                                ),
                               );
                             },
                           ),

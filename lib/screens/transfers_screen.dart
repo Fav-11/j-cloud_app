@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../services/transfer_manager.dart';
 import '../services/api_service.dart';
 import '../widgets/upgrade_dialog.dart';
+import '../widgets/entrance_item.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 
@@ -47,7 +48,12 @@ class TransfersScreen extends StatelessWidget {
         builder: (context, tasks, _) {
           if (tasks.isEmpty) {
             return const Center(
-              child: Column(
+              // One-shot subtle entrance for the empty state; it plays
+              // once when the screen first sees no transfers and never
+              // loops. Status is carried by the text, not the motion.
+              child: EntranceItem(
+                index: 0,
+                child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
@@ -65,6 +71,7 @@ class TransfersScreen extends StatelessWidget {
                   ),
                 ],
               ),
+              ),
             );
           }
 
@@ -77,13 +84,25 @@ class TransfersScreen extends StatelessWidget {
               if (active.isNotEmpty) ...[
                 const _SectionLabel('In progress'),
                 const SizedBox(height: AppSpacing.sm),
-                for (final t in active) _TransferTile(task: t),
+                // Staggered entrances are capped by AppMotion, and each
+                // tile animates ONCE per mount: progress ticks rebuild
+                // the tile but reuse its state, so a running transfer
+                // never replays the entrance.
+                for (final entry in active.asMap().entries)
+                  EntranceItem(
+                    index: entry.key,
+                    child: _TransferTile(task: entry.value),
+                  ),
                 const SizedBox(height: AppSpacing.xl),
               ],
               if (finished.isNotEmpty) ...[
                 const _SectionLabel('Completed'),
                 const SizedBox(height: AppSpacing.sm),
-                for (final t in finished) _TransferTile(task: t),
+                for (final entry in finished.asMap().entries)
+                  EntranceItem(
+                    index: entry.key,
+                    child: _TransferTile(task: entry.value),
+                  ),
               ],
             ],
           );

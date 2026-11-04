@@ -8,6 +8,7 @@ import '../services/online_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_snack_bar.dart';
+import '../widgets/delayed_spinner.dart';
 import 'subscription_screen.dart';
 import 'allowed_folders_screen.dart';
 import 'devices_screen.dart';
@@ -53,6 +54,25 @@ class _SettingsTabState extends State<SettingsTab> {
     _loadProfile();
     _loadReactivationState();
     _loadDownloadLocation();
+
+    // F5: the laptop-side reactivation probe retries once when
+    // resolution reconnects the laptop. Online-backend sections are
+    // deliberately untouched: they are reachable even when the laptop
+    // is off (A1).
+    ApiService.connectionRestored.addListener(_onConnectionRestored);
+  }
+
+  @override
+  void dispose() {
+    ApiService.connectionRestored.removeListener(_onConnectionRestored);
+
+    super.dispose();
+  }
+
+  void _onConnectionRestored() {
+    if (!ApiService.connectionRestored.value || !mounted) return;
+
+    _loadReactivationState();
   }
 
   Future<void> _loadDownloadLocation() async {
@@ -144,6 +164,10 @@ class _SettingsTabState extends State<SettingsTab> {
   /// needs reactivation. Best-effort: a missing/failed call simply
   /// leaves the card hidden rather than blocking the screen.
   Future<void> _loadReactivationState() async {
+    // F5: while offline the probe cannot succeed, so skip it and let
+    // connectionRestored drive a fresh read when the laptop is back.
+    if (ApiService.isOffline) return;
+
     final info = await ApiService.fetchSystemInfo();
 
     if (!mounted) return;
@@ -628,8 +652,9 @@ class _SettingsTabState extends State<SettingsTab> {
         title: const Text('Settings'),
       ),
       body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(color: AppColors.accent))
+          // No-flash contract: quick loads show nothing at all, so a
+          // fast settings load never flickers.
+          ? const Center(child: DelayedSpinner())
           : ListView(
               padding: const EdgeInsets.all(AppSpacing.xl),
               children: [
@@ -1252,9 +1277,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
         _card(
           const Padding(
             padding: EdgeInsets.all(AppSpacing.lg),
-            child: Center(
-              child: CircularProgressIndicator(color: AppColors.accent),
-            ),
+            child: Center(child: DelayedSpinner()),
           ),
         ),
       );

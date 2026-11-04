@@ -8,7 +8,7 @@ import 'package:my_cloud_app/screens/connection_screen.dart';
 import 'package:my_cloud_app/screens/splash_screen.dart';
 
 void main() {
-  testWidgets('shows J-Cloud branding while startup initialization runs',
+  testWidgets('shows the J-Cloud logo while startup initialization runs',
       (WidgetTester tester) async {
     final initialization = Completer<void>();
 
@@ -17,8 +17,9 @@ void main() {
     );
 
     expect(find.byType(SplashScreen), findsOneWidget);
-    expect(find.text('J-CLOUD'), findsOneWidget);
+    // The splash shows only the jc logo, with no glowing wordmark.
     expect(find.byType(Image), findsOneWidget);
+    expect(find.text('J-CLOUD'), findsNothing);
     expect(initialization.isCompleted, isFalse);
   });
 

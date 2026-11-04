@@ -8,7 +8,9 @@ import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_snack_bar.dart';
+import '../widgets/entrance_item.dart';
 import '../widgets/file_list_item.dart';
+import '../widgets/pressable_scale.dart';
 
 import '../widgets/server_status_badge.dart';
 import '../widgets/storage_card.dart';
@@ -31,9 +33,48 @@ class _HomeTabState extends State<HomeTab> {
   void initState() {
     super.initState();
     _refreshData();
+
+    // F5: when resolution reconnects the laptop, refetch instead of
+    // leaving the offline placeholders on screen until a manual action.
+    ApiService.connectionRestored.addListener(_onConnectionRestored);
+  }
+
+  @override
+  void dispose() {
+    ApiService.connectionRestored.removeListener(_onConnectionRestored);
+
+    super.dispose();
+  }
+
+  void _onConnectionRestored() {
+    if (ApiService.connectionRestored.value && mounted) {
+      _refreshData();
+    }
   }
 
   void _refreshData() {
+    if (!mounted) return;
+
+    // F5 offline short-circuit: no laptop request can succeed while
+    // resolution says the phone is offline, so hand the UI its offline
+    // content immediately instead of three visible fetch failures.
+    // connectionRestored brings the real data back automatically.
+    if (ApiService.isOffline) {
+      setState(() {
+        _storageFuture = Future<Map<String, double>?>.value();
+        _recentFilesFuture = Future<List<AppFile>>.value(const <AppFile>[]);
+        _sysInfoFuture = Future<ApiResult<Map<String, dynamic>>>.value(
+          ApiResult<Map<String, dynamic>>.error(
+            FailureKind.unreachable,
+            defaultMessageFor(FailureKind.unreachable, scope: ApiScope.laptop),
+            scope: ApiScope.laptop,
+          ),
+        );
+      });
+
+      return;
+    }
+
     setState(() {
       _storageFuture = ApiService.fetchStorage();
       // D14 / F2: newest files across all allowed folders.
@@ -442,32 +483,37 @@ class _HomeTabState extends State<HomeTab> {
                     const _SectionTitle(
                       title: 'Quick access',
                     ),
-                    GestureDetector(
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const FileBrowserScreen(
-                              embedded: false,
+                    // PressableScale is a raw Listener, never a gesture
+                    // competitor, so the GestureDetector inside keeps
+                    // full tap ownership.
+                    PressableScale(
+                      child: GestureDetector(
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const FileBrowserScreen(
+                                embedded: false,
+                              ),
                             ),
-                          ),
-                        );
-                      },
-                      child: const Row(
-                        children: [
-                          Text(
-                            'View all',
-                            style: TextStyle(
+                          );
+                        },
+                        child: const Row(
+                          children: [
+                            Text(
+                              'View all',
+                              style: TextStyle(
+                                color: AppColors.accent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Icon(
+                              LucideIcons.chevronRight,
                               color: AppColors.accent,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                              size: 17,
                             ),
-                          ),
-                          Icon(
-                            LucideIcons.chevronRight,
-                            color: AppColors.accent,
-                            size: 17,
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -483,25 +529,48 @@ class _HomeTabState extends State<HomeTab> {
                   mainAxisSpacing: 12,
                   childAspectRatio: 1.55,
                   children: [
-                    _QuickAccessCard(
-                      icon: LucideIcons.fileText,
-                      title: 'Documents',
-                      onTap: () => _openCategory('Documents'),
+                    // Staggered entrance (AppMotion): the four cards
+                    // arrive one after another on first open only; the
+                    // transform/opacity cost is one small layer each.
+                    EntranceItem(
+                      index: 0,
+                      child: PressableScale(
+                        child: _QuickAccessCard(
+                          icon: LucideIcons.fileText,
+                          title: 'Documents',
+                          onTap: () => _openCategory('Documents'),
+                        ),
+                      ),
                     ),
-                    _QuickAccessCard(
-                      icon: LucideIcons.image,
-                      title: 'Pictures',
-                      onTap: () => _openCategory('Pictures'),
+                    EntranceItem(
+                      index: 1,
+                      child: PressableScale(
+                        child: _QuickAccessCard(
+                          icon: LucideIcons.image,
+                          title: 'Pictures',
+                          onTap: () => _openCategory('Pictures'),
+                        ),
+                      ),
                     ),
-                    _QuickAccessCard(
-                      icon: LucideIcons.video,
-                      title: 'Videos',
-                      onTap: () => _openCategory('Videos'),
+                    EntranceItem(
+                      index: 2,
+                      child: PressableScale(
+                        child: _QuickAccessCard(
+                          icon: LucideIcons.video,
+                          title: 'Videos',
+                          onTap: () => _openCategory('Videos'),
+                        ),
+                      ),
                     ),
-                    _QuickAccessCard(
-                      icon: LucideIcons.folder,
-                      title: 'Other files',
-                      onTap: () => _openCategory('Other files'),
+                    EntranceItem(
+                      index: 3,
+                      child: PressableScale(
+                        child: _QuickAccessCard(
+                          icon: LucideIcons.folder,
+                          title: 'Other files',
+                          onTap: () => _openCategory('Other files'),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -518,32 +587,37 @@ class _HomeTabState extends State<HomeTab> {
                     const _SectionTitle(
                       title: 'Recent files',
                     ),
-                    GestureDetector(
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const FileBrowserScreen(
-                              embedded: false,
+                    // PressableScale is a raw Listener, never a gesture
+                    // competitor, so the GestureDetector inside keeps
+                    // full tap ownership.
+                    PressableScale(
+                      child: GestureDetector(
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const FileBrowserScreen(
+                                embedded: false,
+                              ),
                             ),
-                          ),
-                        );
-                      },
-                      child: const Row(
-                        children: [
-                          Text(
-                            'View all',
-                            style: TextStyle(
+                          );
+                        },
+                        child: const Row(
+                          children: [
+                            Text(
+                              'View all',
+                              style: TextStyle(
+                                color: AppColors.accent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Icon(
+                              LucideIcons.chevronRight,
                               color: AppColors.accent,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                              size: 17,
                             ),
-                          ),
-                          Icon(
-                            LucideIcons.chevronRight,
-                            color: AppColors.accent,
-                            size: 17,
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -609,26 +683,33 @@ class _HomeTabState extends State<HomeTab> {
                       itemBuilder: (context, i) {
                         final file = recentList[i];
 
-                        return FileListItem(
-                          file: file,
-                          onTap: () {
-                            if (file.isFolder) {
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => FileBrowserScreen(
-                                    directoryPath: file.path,
-                                    displayName: file.name,
-                                  ),
-                                ),
-                              );
-                            } else {
-                              showFileDetailsSheet(
-                                context,
-                                file,
-                                onChanged: _refreshData,
-                              );
-                            }
-                          },
+                        // Staggered entrance on the recent list (one shot
+                        // per mount: pull-to-refresh never replays it).
+                        return EntranceItem(
+                          index: i,
+                          child: PressableScale(
+                            child: FileListItem(
+                              file: file,
+                              onTap: () {
+                                if (file.isFolder) {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => FileBrowserScreen(
+                                        directoryPath: file.path,
+                                        displayName: file.name,
+                                      ),
+                                    ),
+                                  );
+                                } else {
+                                  showFileDetailsSheet(
+                                    context,
+                                    file,
+                                    onChanged: _refreshData,
+                                  );
+                                }
+                              },
+                            ),
+                          ),
                         );
                       },
                     );

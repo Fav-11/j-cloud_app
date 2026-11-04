@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -6,7 +8,10 @@ import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_snack_bar.dart';
+import '../widgets/entrance_item.dart';
+import '../widgets/pressable_scale.dart';
 import '../widgets/upgrade_dialog.dart';
+import '../widgets/delayed_spinner.dart';
 import 'file_browser_screen.dart';
 
 /// Files-tab landing page. Lists only the laptop's allowed folders;
@@ -27,11 +32,51 @@ class AllowedFolderBrowserState extends State<AllowedFolderBrowser> {
   void initState() {
     super.initState();
     refresh();
+
+    // F5: load the folder list again when resolution reconnects the
+    // laptop, so an offline opening does not need a manual retry.
+    ApiService.connectionRestored.addListener(_onConnectionRestored);
+  }
+
+  @override
+  void dispose() {
+    ApiService.connectionRestored.removeListener(_onConnectionRestored);
+
+    super.dispose();
+  }
+
+  void _onConnectionRestored() {
+    if (ApiService.connectionRestored.value && mounted) {
+      unawaited(refresh());
+    }
   }
 
   /// Called when the Files tab is selected, and on pull-to-refresh.
   Future<void> refresh() async {
     if (_loading) return;
+
+    // F5 offline short-circuit: skip the request the app cannot make
+    // yet and show its failure state instead; the restore listener
+    // refetches when the laptop becomes reachable.
+    if (ApiService.isOffline) {
+      if (!mounted) return;
+
+      setState(() {
+        _loading = false;
+        _folders = <Map<String, dynamic>>[];
+        _failure = ApiFailure(
+          kind: FailureKind.unreachable,
+          message: defaultMessageFor(
+            FailureKind.unreachable,
+            scope: ApiScope.laptop,
+          ),
+          scope: ApiScope.laptop,
+        );
+      });
+
+      return;
+    }
+
     setState(() => _loading = true);
     final result = await ApiService.fetchAllowedFoldersResult();
     if (!mounted) return;
@@ -142,7 +187,7 @@ class AllowedFolderBrowserState extends State<AllowedFolderBrowser> {
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.accent))
+          ? const Center(child: DelayedSpinner())
           : RefreshIndicator(
               onRefresh: refresh,
               color: AppColors.accent,
@@ -158,23 +203,29 @@ class AllowedFolderBrowserState extends State<AllowedFolderBrowser> {
                   if (_failure != null)
                     _failurePanel(_failure!)
                   else if (_folders.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.only(top: AppSpacing.xxl),
-                      child: Column(
-                        children: [
-                          Icon(LucideIcons.folderKey, color: AppColors.accent, size: 40),
-                          SizedBox(height: AppSpacing.md),
-                          Text(
-                            'No allowed folders yet. Add one in Settings > Allowed folders.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: AppColors.textSecondary),
-                          ),
-                        ],
+                    const EntranceItem(
+                      index: 0,
+                      child: Padding(
+                        padding: EdgeInsets.only(top: AppSpacing.xxl),
+                        child: Column(
+                          children: [
+                            Icon(LucideIcons.folderKey, color: AppColors.accent, size: 40),
+                            SizedBox(height: AppSpacing.md),
+                            Text(
+                              'No allowed folders yet. Add one in Settings > Allowed folders.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: AppColors.textSecondary),
+                            ),
+                          ],
+                        ),
                       ),
                     )
                   else
-                    for (final folder in _folders)
-                      Container(
+                    for (final entry in _folders.asMap().entries)
+                      EntranceItem(
+                        index: entry.key,
+                        child: PressableScale(
+                          child: Container(
                         margin: const EdgeInsets.only(bottom: AppSpacing.sm),
                         decoration: BoxDecoration(
                           color: AppColors.surface,
@@ -184,22 +235,24 @@ class AllowedFolderBrowserState extends State<AllowedFolderBrowser> {
                         child: ListTile(
                           leading: const Icon(LucideIcons.folder, color: AppColors.accent),
                           title: Text(
-                            _name(folder),
+                            _name(entry.value),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: AppColors.textPrimary),
                           ),
                           subtitle: Text(
-                            folder['path']?.toString() ?? '',
+                            entry.value['path']?.toString() ?? '',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: AppColors.textSecondary, fontSize: 11),
                           ),
                           trailing: const Icon(LucideIcons.chevronRight,
                               color: AppColors.accent),
-                          onTap: () => _open(folder),
+                          onTap: () => _open(entry.value),
                         ),
-                      ),
+                      ),  // Container
+                      ),  // PressableScale
+                    ),  // EntranceItem
                 ],
               ),
             ),

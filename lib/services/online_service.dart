@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'api_service.dart';
+import 'http_pool.dart';
 import '../models/api_result.dart';
 import '../models/push_notification_policy.dart';
 import '../utils/app_log.dart';
@@ -328,13 +329,13 @@ class OnlineService {
 
     if (token != null && token.isNotEmpty) {
       try {
-        final res = await http.post(
+        final res = await _pooled.post(
           Uri.parse('$_onlineBaseUrl/api/v1/auth/logout'),
           headers: _headers(token),
           body: jsonEncode({
             'refresh_token': refreshToken,
           }),
-        );
+        ).timeout(_typedTimeout);
 
         serverRevoked = res.statusCode == 200;
 
@@ -365,10 +366,10 @@ class OnlineService {
 
     if (token != null && token.isNotEmpty) {
       try {
-        final res = await http.post(
+        final res = await _pooled.post(
           Uri.parse('$_onlineBaseUrl/api/v1/auth/logout-all'),
           headers: _headers(token),
-        );
+        ).timeout(_typedTimeout);
 
         serverRevoked = res.statusCode == 200;
 
@@ -388,6 +389,10 @@ class OnlineService {
 
     return serverRevoked;
   }
+
+  /// One shared HTTP client (Phase 1 / F1): see lib/services/http_pool.dart.
+  /// Carries no default headers; Authorization stays per-request.
+  static http.Client get _pooled => HttpPool.client;
 
   static Map<String, String> _headers(String? token) {
     final headers = {
@@ -455,10 +460,10 @@ class OnlineService {
         return null;
       }
 
-      var res = await http.get(
+      var res = await _pooled.get(
         Uri.parse('$_onlineBaseUrl/api/v1/auth/me'),
         headers: _headers(token),
-      );
+      ).timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -481,10 +486,10 @@ class OnlineService {
           print('OnlineService: Retrying profile request...');
         }
 
-        res = await http.get(
+        res = await _pooled.get(
           Uri.parse('$_onlineBaseUrl/api/v1/auth/me'),
           headers: _headers(token),
-        );
+        ).timeout(_typedTimeout);
       }
 
       if (res.statusCode == 200) {
@@ -508,10 +513,10 @@ class OnlineService {
         return [];
       }
 
-      var res = await http.get(
+      var res = await _pooled.get(
         Uri.parse('$_onlineBaseUrl/api/v1/devices'),
         headers: _headers(token),
-      );
+      ).timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -534,10 +539,10 @@ class OnlineService {
           print('OnlineService: Retrying devices request...');
         }
 
-        res = await http.get(
+        res = await _pooled.get(
           Uri.parse('$_onlineBaseUrl/api/v1/devices'),
           headers: _headers(token),
-        );
+        ).timeout(_typedTimeout);
       }
 
       if (res.statusCode == 200) {
@@ -570,10 +575,10 @@ class OnlineService {
         return false;
       }
 
-      var res = await http.delete(
+      var res = await _pooled.delete(
         Uri.parse('$_onlineBaseUrl/api/v1/devices/$deviceId'),
         headers: _headers(token),
-      );
+      ).timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -596,10 +601,10 @@ class OnlineService {
           print('OnlineService: Retrying revoke request...');
         }
 
-        res = await http.delete(
+        res = await _pooled.delete(
           Uri.parse('$_onlineBaseUrl/api/v1/devices/$deviceId'),
           headers: _headers(token),
-        );
+        ).timeout(_typedTimeout);
       }
 
       return res.statusCode == 200;
@@ -751,7 +756,7 @@ class OnlineService {
   static Future<ApiResult<List<dynamic>>> fetchDevicesResult() async {
     try {
       final res = await _sendWithRefresh(
-        (token) => http.get(
+        (token) => _pooled.get(
           Uri.parse('$_onlineBaseUrl/api/v1/devices'),
           headers: _headers(token),
         ),
@@ -798,7 +803,7 @@ class OnlineService {
       fetchNotificationSenderStatusResult() async {
     try {
       final res = await _sendWithRefresh(
-        (token) => http.get(
+        (token) => _pooled.get(
           Uri.parse('$_onlineBaseUrl/api/v1/notifications/sender-status'),
           headers: _headers(token),
         ),
@@ -831,7 +836,7 @@ class OnlineService {
   static Future<ApiResult<Map<String, dynamic>>> fetchProfileResult() async {
     try {
       final res = await _sendWithRefresh(
-        (token) => http.get(
+        (token) => _pooled.get(
           Uri.parse('$_onlineBaseUrl/api/v1/auth/me'),
           headers: _headers(token),
         ),
@@ -884,7 +889,7 @@ class OnlineService {
 
     try {
       final res = await _sendWithRefresh(
-        (token) => http.delete(
+        (token) => _pooled.delete(
           Uri.parse('$_onlineBaseUrl/api/v1/devices/$deviceId'),
           headers: _headers(token),
         ),
@@ -926,7 +931,7 @@ class OnlineService {
   ) async {
     try {
       final res = await _sendWithRefresh(
-        (token) => http.post(
+        (token) => _pooled.post(
           Uri.parse('$_onlineBaseUrl/api/v1/subscriptions/initialize'),
           headers: _headers(token),
           body: jsonEncode({
@@ -1004,7 +1009,7 @@ class OnlineService {
         print('PAYMENT PLAN: $planName');
       }
 
-      var res = await http.post(
+      var res = await _pooled.post(
         Uri.parse(
           '$_onlineBaseUrl/api/v1/subscriptions/initialize',
         ),
@@ -1012,7 +1017,7 @@ class OnlineService {
         body: jsonEncode({
           'plan_name': planName,
         }),
-      );
+      ).timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -1039,7 +1044,7 @@ class OnlineService {
           );
         }
 
-        res = await http.post(
+        res = await _pooled.post(
           Uri.parse(
             '$_onlineBaseUrl/api/v1/subscriptions/initialize',
           ),
@@ -1047,7 +1052,7 @@ class OnlineService {
           body: jsonEncode({
             'plan_name': planName,
           }),
-        );
+        ).timeout(_typedTimeout);
       }
 
       if (res.statusCode == 200) {
@@ -1120,7 +1125,7 @@ class OnlineService {
         return PaymentVerifyResult.notAuthenticated();
       }
 
-      var res = await http.post(
+      var res = await _pooled.post(
         Uri.parse(
           '$_onlineBaseUrl/api/v1/subscriptions/verify',
         ),
@@ -1128,7 +1133,7 @@ class OnlineService {
         body: jsonEncode({
           'reference': trimmed,
         }),
-      );
+      ).timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -1155,7 +1160,7 @@ class OnlineService {
           );
         }
 
-        res = await http.post(
+        res = await _pooled.post(
           Uri.parse(
             '$_onlineBaseUrl/api/v1/subscriptions/verify',
           ),
@@ -1163,7 +1168,7 @@ class OnlineService {
           body: jsonEncode({
             'reference': trimmed,
           }),
-        );
+        ).timeout(_typedTimeout);
       }
 
       if (res.statusCode == 200) {
@@ -1243,10 +1248,10 @@ class OnlineService {
         return false;
       }
 
-      final res = await http.delete(
+      final res = await _pooled.delete(
         Uri.parse('$_onlineBaseUrl/api/v1/account'),
         headers: _headers(token),
-      );
+      ).timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -1269,10 +1274,10 @@ class OnlineService {
           print('OnlineService: Retrying delete account request...');
         }
 
-        final res2 = await http.delete(
+        final res2 = await _pooled.delete(
           Uri.parse('$_onlineBaseUrl/api/v1/account'),
           headers: _headers(token),
-        );
+        ).timeout(_typedTimeout);
 
         if (res2.statusCode == 200) {
           await _clearDeletedAccountSession();

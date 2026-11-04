@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/pressable_scale.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// Confirmation dialog for account deletion.
@@ -114,13 +115,16 @@ class DeleteAccountDialog extends StatelessWidget {
             style: TextStyle(color: AppColors.textSecondary),
           ),
         ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.danger,
-            foregroundColor: Colors.white,
+        // Press compress on the destructive action.
+        PressableScale(
+          child: ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete Account'),
           ),
-          onPressed: () => Navigator.of(context).pop(true),
-          child: const Text('Delete Account'),
         ),
       ],
     );

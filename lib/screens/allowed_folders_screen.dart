@@ -5,6 +5,7 @@ import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_snack_bar.dart';
+import '../widgets/delayed_spinner.dart';
 
 class AllowedFoldersScreen extends StatefulWidget {
   const AllowedFoldersScreen({super.key});
@@ -289,11 +290,9 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
         future: _foldersFuture,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-              child: CircularProgressIndicator(
-                color: AppColors.accent,
-              ),
-            );
+            // No-flash contract: quick loads show nothing, slow loads
+            // fade the spinner in.
+            return const Center(child: DelayedSpinner());
           }
 
           final result = snapshot.data;

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:async';
 import '../models/api_result.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:crypto/crypto.dart';
@@ -12,7 +13,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/app_file.dart';
 import '../utils/app_log.dart';
+import 'connectivity_service.dart';
 import 'laptop_trust.dart';
+import 'http_pool.dart';
 import 'relay_service.dart';
 
 /// Result of asking the laptop to reactivate itself.
@@ -262,6 +265,35 @@ class ApiService {
   /// 'ok', 'signed_out' or 'unreachable'. fetchSubscriptionStatus()
   /// keeps returning null for both failures; this tells them apart.
   static String lastOnlineCheck = 'ok';
+
+  // ------------------------------------------------------------
+  // F3 / PHASE 2: SUBSCRIPTION STATUS TTL
+  // ------------------------------------------------------------
+  //
+  // ConnectionScreen fetches the plan first (A1), and resolveActiveUrl
+  // fetches it AGAIN before opening remote access. Both run inside the
+  // same startup second, so the second request was pure latency.
+  //
+  // fetchSubscriptionStatus() now returns the last SUCCESSFUL result
+  // untouched for a short window. The Online Backend stays the only
+  // authority: the window is deliberately short, it is bypassed by
+  // forceRefresh (explicit "Try again" / plan-screen refreshes), and it
+  // is never used to cache a FAILURE - an outage is always re-tested.
+  // The value gates only whether resolution may TRY remote access; a
+  // refused gate still means no remote access, and the laptop keeps
+  // enforcing its own authorization on every request.
+  static const Duration subscriptionStatusTtl = Duration(seconds: 90);
+  static Map<String, dynamic>? _subscriptionLastData;
+  static DateTime? _subscriptionFetchedAt;
+
+  /// F5: one-shot flag that flips true the moment resolution turns a
+  /// previously-offline session into a connected one, and false again
+  /// whenever a resolution attempt ends offline. Tabs listen to it to
+  /// refresh their laptop-backed data automatically instead of waiting
+  /// for the next manual "Try again". It carries NO entitlement: the
+  /// screens re-fetch real data when it fires.
+  static final ValueNotifier<bool> connectionRestored =
+      ValueNotifier<bool>(false);
 
   /// True while the online service cannot be reached. RootShell
   /// shows the "service unreachable" banner while this is true.
@@ -516,10 +548,10 @@ class ApiService {
     }
 
     try {
-      final res = await http.get(
+      final res = await _pooled.get(
         Uri.parse('$_baseUrl/api/v1/system/info'),
         headers: _authHeaders(),
-      );
+      ).timeout(const Duration(seconds: 8));
 
       if (kDebugMode) {
         print(
@@ -541,6 +573,22 @@ class ApiService {
   // ------------------------------------------------------------
   // LAN DISCOVERY
   // ------------------------------------------------------------
+
+  /// F8: one cheap reachability probe for the periodic verifier.
+  ///
+  /// The full resolver re-checks the saved address, sweeps the LAN and
+  /// consults the Online Backend — correct when something actually
+  /// moved, expensive for a periodic tick that almost never finds any
+  /// change. This probe answers "is the current address still alive"
+  /// with the same health request the resolver's first step uses. It is
+  /// strictly a SCOUT: a false answer only triggers one extra full
+  /// resolve via ConnectivityService; it never changes which address or
+  /// session the app trusts.
+  static Future<bool> quickReachabilityProbe() async {
+    if (_connectionMode == 'offline') return false;
+
+    return _checkHealth(_baseUrl);
+  }
 
   static Future<String?> discoverLaptop() async {
     AppLog.d('ApiService', 'Scanning local network…');
@@ -651,8 +699,7 @@ class ApiService {
 
       // F9: the public health address. Only a J-Cloud laptop
       // answers 200 with service "j-cloud-laptop".
-      final response = await http
-          .get(
+      final response = await _pooled.get(
             Uri.parse('$base/api/v1/health'),
           )
           .timeout(
@@ -692,6 +739,10 @@ class ApiService {
   // ------------------------------------------------------------
 
   static Future<bool> resolveActiveUrl() async {
+    // F5: remember whether the phone was offline coming in, so a
+    // successful resolve can tell every listening screen to refetch.
+    final wasOffline = _connectionMode == 'offline';
+
     try {
       if (kDebugMode) {
         print('================================');
@@ -757,6 +808,9 @@ class ApiService {
 
           _connectionMode = 'local';
 
+          // F5: an offline phone just reconnected to the saved address.
+          if (wasOffline) connectionRestored.value = true;
+
           AppLog.i('ApiService', 'Local connection succeeded.');
 
           AppLog.d('ApiService', 'Base URL -> $_baseUrl');
@@ -770,43 +824,54 @@ class ApiService {
       }
 
       // ----------------------------------------------------------
-      // 2. TRY LAN DISCOVERY
+      // 2. TRY LAN DISCOVERY (only on a local network)
       // ----------------------------------------------------------
 
-      AppLog.d('ApiService', 'Trying LAN discovery…');
+      // F5: a subnet sweep against mobile data or airplane mode can
+      // never find the laptop and only burns seconds per retry tick.
+      // Skip it whenever the phone has no Wi-Fi/Ethernet transport; the
+      // remote branch below still runs, exactly as before.
+      if (!ConnectivityService.instance.onWifi) {
+        AppLog.w('ApiService', 'Not on Wi-Fi; skipping LAN discovery.');
+      } else {
+        AppLog.d('ApiService', 'Trying LAN discovery…');
 
-      final discoveredAddress = await discoverLaptop();
+        final discoveredAddress = await discoverLaptop();
 
-      if (discoveredAddress != null) {
-        _localAddress = discoveredAddress;
+        if (discoveredAddress != null) {
+          _localAddress = discoveredAddress;
 
-        _baseUrl = discoveredAddress;
+          _baseUrl = discoveredAddress;
 
-        // Automatically update Online Backend
-        // using the laptop's discovered IP.
-        _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+          // Automatically update Online Backend
+          // using the laptop's discovered IP.
+          _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
 
-        final prefs = await SharedPreferences.getInstance();
+          final prefs = await SharedPreferences.getInstance();
 
-        await prefs.setString(
-          'online_backend_address',
-          _onlineBaseUrl,
-        );
+          await prefs.setString(
+            'online_backend_address',
+            _onlineBaseUrl,
+          );
 
-        _connectionMode = 'local';
+          _connectionMode = 'local';
 
-        await _saveLocalAddress(
-          discoveredAddress,
-        );
+          await _saveLocalAddress(
+            discoveredAddress,
+          );
 
-        AppLog.i('ApiService', 'Laptop found on LAN.');
+          // F5: an offline phone just found the laptop - tell the tabs.
+          if (wasOffline) connectionRestored.value = true;
 
-        AppLog.d('ApiService', 'Base URL -> $_baseUrl');
+          AppLog.i('ApiService', 'Laptop found on LAN.');
 
-        return true;
+          AppLog.d('ApiService', 'Base URL -> $_baseUrl');
+
+          return true;
+        }
+
+        AppLog.w('ApiService', 'Laptop not found on LAN.');
       }
-
-      AppLog.w('ApiService', 'Laptop not found on LAN.');
 
       // ----------------------------------------------------------
       // 3. REMOTE ACCESS
@@ -825,6 +890,9 @@ class ApiService {
         );
 
         _connectionMode = 'offline';
+
+        // F5: keep the restore flag false while the phone is offline.
+        connectionRestored.value = false;
 
         return false;
       }
@@ -855,6 +923,9 @@ class ApiService {
 
           _connectionMode = 'remote';
 
+          // F5: an offline phone just reached the tunnel.
+          if (wasOffline) connectionRestored.value = true;
+
           AppLog.i('ApiService', 'Remote connection succeeded.');
 
           AppLog.d('ApiService', 'Base URL -> $_baseUrl');
@@ -865,11 +936,11 @@ class ApiService {
         AppLog.w('ApiService', 'Remote laptop did not respond.');
       }
 
-      // ----------------------------------------------------------
-      // 4. NOTHING WORKED
-      // ----------------------------------------------------------
-
       _connectionMode = 'offline';
+
+      // F5: nothing connected this time; down-grade the flag so the
+      // next successful resolve notifies the listening tabs again.
+      connectionRestored.value = false;
 
       if (kDebugMode) {
         print(
@@ -910,12 +981,13 @@ class ApiService {
 
       final stopwatch = Stopwatch()..start();
 
-      final res = await http
-          .get(
+      final res = await _pooled.get(
             Uri.parse(healthUrl),
           )
           .timeout(
-            const Duration(seconds: 10),
+            // F5: a health probe that cannot answer within ~3 s is not
+            // connected; lingering up to 10 s only delayed offline UI.
+            const Duration(seconds: 3),
           );
 
       stopwatch.stop();
@@ -948,13 +1020,12 @@ class ApiService {
       // pairing are separate questions; hasValidLocalSession()
       // answers the second. This matches _checkLaptop().
       if (res.statusCode == 404) {
-        final legacy = await http
-            .get(
+        final legacy = await _pooled.get(
               Uri.parse('$url/api/v1/system/info'),
               headers: _authHeaders(),
             )
             .timeout(
-              const Duration(seconds: 10),
+              const Duration(seconds: 3),
             );
 
         return legacy.statusCode == 200 || legacy.statusCode == 401;
@@ -1093,6 +1164,23 @@ class ApiService {
   // ------------------------------------------------------------
   // LOCAL LAPTOP SERVER HEADERS
   // ------------------------------------------------------------
+
+  /// One shared HTTP client (Phase 1 / F1): see lib/services/http_pool.dart.
+  /// Carries no default headers and no identity of its own - authorization
+  /// stays per-request, and idle sockets are keyed per host:port origin,
+  /// so nothing here changes which token reaches which server.
+  static http.Client get _pooled => HttpPool.client;
+
+  static void _clearImageCache() {
+    try {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    } catch (_) {
+      // Background isolates have no PaintingBinding; never fail
+      // credential teardown over image-cache housekeeping.
+    }
+  }
+
 
   static Map<String, String> _authHeaders() {
     final headers = <String, String>{
@@ -1234,6 +1322,8 @@ class ApiService {
 
     await _deleteSecure(_secureLocalToken);
 
+    // The laptop token is gone; forget previews cached under it (8.4).
+    _clearImageCache();
     if (onUnauthorized != null) {
       onUnauthorized!();
     }
@@ -1300,6 +1390,16 @@ class ApiService {
     _remoteAddress = null;
     _connectionMode = 'offline';
 
+    // The plan cache belongs to the session that produced it.
+    _subscriptionLastData = null;
+    _subscriptionFetchedAt = null;
+    connectionRestored.value = false;
+
+    // Phase 1: no pooled socket may outlive the session it was
+    // opened under, and no preview image fetched under it should
+    // either (PERFORMANCE_REVIEW 8.4 / 8.5.5).
+    HttpPool.invalidate();
+    _clearImageCache();
     // R-15: drop any open relay tunnel on sign-out.
     try {
       await RelayService.shutdown();
@@ -1335,7 +1435,7 @@ class ApiService {
     String password,
   ) async {
     try {
-      final res = await http.post(
+      final res = await _pooled.post(
         Uri.parse(
           '$_onlineBaseUrl/api/v1/auth/login',
         ),
@@ -1346,7 +1446,7 @@ class ApiService {
           'email': email,
           'password': password,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (kDebugMode) {
         print(
@@ -1433,8 +1533,7 @@ class ApiService {
     required bool registering,
   }) async {
     try {
-      final res = await http
-          .post(
+      final res = await _pooled.post(
             Uri.parse('$_onlineBaseUrl$path'),
             headers: {
               'Content-Type': 'application/json',
@@ -1527,8 +1626,7 @@ class ApiService {
     Map<String, String> body,
   ) async {
     try {
-      final res = await http
-          .post(
+      final res = await _pooled.post(
             Uri.parse('$_onlineBaseUrl$path'),
             headers: {
               'Content-Type': 'application/json',
@@ -1624,8 +1722,7 @@ class ApiService {
       );
     }
 
-    Future<http.Response> send() => http
-        .post(
+    Future<http.Response> send() => _pooled.post(
           Uri.parse('$_onlineBaseUrl/api/v1/auth/set-password'),
           headers: {
             'Content-Type': 'application/json',
@@ -1678,8 +1775,7 @@ class ApiService {
       );
     }
 
-    Future<http.Response> send() => http
-        .post(
+    Future<http.Response> send() => _pooled.post(
           Uri.parse('$_onlineBaseUrl/api/v1/auth/verify-email'),
           headers: {
             'Content-Type': 'application/json',
@@ -1911,7 +2007,7 @@ class ApiService {
     final presentedRefresh = _phoneRefreshToken;
 
     try {
-      final res = await http.post(
+      final res = await _pooled.post(
         Uri.parse(
           '$_onlineBaseUrl/api/v1/auth/phone-refresh',
         ),
@@ -1921,7 +2017,7 @@ class ApiService {
         body: jsonEncode({
           'refresh_token': presentedRefresh,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (refreshEpoch != notificationSessionChanges.value ||
           _phoneRefreshToken != presentedRefresh) {
@@ -2021,7 +2117,7 @@ class ApiService {
       // FIRST REQUEST
       // ----------------------------------------------------------
 
-      var response = await http.get(
+      var response = await _pooled.get(
         Uri.parse(url),
         headers: {
           'Content-Type': 'application/json',
@@ -2055,7 +2151,7 @@ class ApiService {
         // RETRY WITH NEW TOKEN
         // --------------------------------------------------------
 
-        response = await http.get(
+        response = await _pooled.get(
           Uri.parse(url),
           headers: {
             'Content-Type': 'application/json',
@@ -2084,7 +2180,7 @@ class ApiService {
     String password,
   ) async {
     try {
-      final res = await http.post(
+      final res = await _pooled.post(
         Uri.parse(
           '$_onlineBaseUrl/api/v1/auth/register',
         ),
@@ -2096,7 +2192,7 @@ class ApiService {
           'username': username,
           'password': password,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (kDebugMode) {
         print(
@@ -2143,7 +2239,20 @@ class ApiService {
   // SUBSCRIPTION STATUS
   // ------------------------------------------------------------
 
-  static Future<Map<String, dynamic>?> fetchSubscriptionStatus() async {
+  static Future<Map<String, dynamic>?> fetchSubscriptionStatus({
+    bool forceRefresh = false,
+  }) async {
+    // F3: within the TTL window, hand back the last successful answer
+    // without a second round trip. Never reached while signed out, and
+    // never reached with forceRefresh set - those always go to the wire.
+    final fetchedAt = _subscriptionFetchedAt;
+
+    if (!forceRefresh &&
+        fetchedAt != null &&
+        DateTime.now().difference(fetchedAt) < subscriptionStatusTtl) {
+      return _subscriptionLastData;
+    }
+
     try {
       if (_onlineToken == null || _onlineToken!.isEmpty) {
         _setOnlineCheck('signed_out');
@@ -2234,6 +2343,10 @@ class ApiService {
 
         _setOnlineCheck('ok');
 
+        // Only a confirmed answer may be reused inside the TTL window.
+        _subscriptionLastData = data;
+        _subscriptionFetchedAt = DateTime.now();
+
         return data;
       }
 
@@ -2313,10 +2426,10 @@ class ApiService {
             : null,
       );
 
-      final res = await http.get(
+      final res = await _pooled.get(
         uri,
         headers: _authHeaders(),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (kDebugMode) {
         print('FILES: $uri -> ${res.statusCode}');
@@ -2400,10 +2513,10 @@ class ApiService {
         queryParameters: params.isEmpty ? null : params,
       );
 
-      final res = await http.get(
+      final res = await _pooled.get(
         uri,
         headers: _authHeaders(),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -2573,8 +2686,7 @@ class ApiService {
 
       // HEAD: the laptop answers without sending the file, so
       // checking a large video costs nothing (F1).
-      final res = await http
-          .head(uri, headers: _mediaHeaders())
+      final res = await _pooled.head(uri, headers: _mediaHeaders())
           .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 200 || res.statusCode == 206) {
@@ -2604,8 +2716,7 @@ class ApiService {
       final headers = _mediaHeaders();
       headers['Range'] = 'bytes=0-${previewTextLimit - 1}';
 
-      final res = await http
-          .get(Uri.parse(previewUrl(filePath)), headers: headers)
+      final res = await _pooled.get(Uri.parse(previewUrl(filePath)), headers: headers)
           .timeout(const Duration(seconds: 20));
 
       if (res.statusCode == 200 || res.statusCode == 206) {
@@ -2796,8 +2907,7 @@ class ApiService {
         },
       );
 
-      final res = await http
-          .get(
+      final res = await _pooled.get(
             uri,
             headers: _authHeaders(),
           )
@@ -2889,10 +2999,10 @@ class ApiService {
         },
       );
 
-      final res = await http.get(
+      final res = await _pooled.get(
         uri,
         headers: _authHeaders(),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -2967,7 +3077,7 @@ class ApiService {
       final request = http.Request('GET', uri);
       request.headers.addAll(_authHeaders());
 
-      final response = await client.send(request);
+      final response = await client.send(request).timeout(const Duration(seconds: 30));
 
       if (response.statusCode != 200) {
         // Read the error body only on a refusal, before opening a file.
@@ -3045,7 +3155,7 @@ class ApiService {
     String folderName,
   ) async {
     try {
-      final res = await http.post(
+      final res = await _pooled.post(
         Uri.parse(
           '$_baseUrl/api/v1/files/create-folder',
         ),
@@ -3054,7 +3164,7 @@ class ApiService {
           'parent_directory': parentPath ?? '',
           'folder_name': folderName,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -3091,12 +3201,12 @@ class ApiService {
 
   static Future<ApiResult<Map<String, double>>> fetchStorageResult() async {
     try {
-      final res = await http.get(
+      final res = await _pooled.get(
         Uri.parse(
           '$_baseUrl/api/v1/storage',
         ),
         headers: _authHeaders(),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -3152,8 +3262,7 @@ class ApiService {
 
   static Future<ApiResult<Map<String, PlanInfo>>> fetchPlansResult() async {
     try {
-      final res = await http
-          .get(Uri.parse('$_onlineBaseUrl/api/v1/plans'))
+      final res = await _pooled.get(Uri.parse('$_onlineBaseUrl/api/v1/plans'))
           .timeout(const Duration(seconds: 10));
 
       if (res.statusCode != 200) {
@@ -3234,12 +3343,12 @@ class ApiService {
 
   static Future<ApiResult<Map<String, dynamic>>> fetchSystemInfoResult() async {
     try {
-      final res = await http.get(
+      final res = await _pooled.get(
         Uri.parse(
           '$_baseUrl/api/v1/system/info',
         ),
         headers: _authHeaders(),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -3317,8 +3426,7 @@ class ApiService {
         queryParameters: refresh ? {'refresh': 'true'} : null,
       );
 
-      final res = await http
-          .get(uri, headers: _authHeaders())
+      final res = await _pooled.get(uri, headers: _authHeaders())
           .timeout(const Duration(seconds: 45));
 
       if (res.statusCode == 401) {
@@ -3383,8 +3491,7 @@ class ApiService {
     String mode,
   ) async {
     try {
-      final res = await http
-          .post(
+      final res = await _pooled.post(
             Uri.parse('$_baseUrl/api/v1/system/power/lid'),
             headers: _authHeaders(),
             body: jsonEncode({'mode': mode}),
@@ -3566,12 +3673,12 @@ class ApiService {
 
   static Future<LaptopReactivateResult> reactivateLaptop() async {
     try {
-      final res = await http.post(
+      final res = await _pooled.post(
         Uri.parse(
           '$_baseUrl/api/v1/system/reactivate',
         ),
         headers: _authHeaders(),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -3624,7 +3731,7 @@ class ApiService {
     String newName,
   ) async {
     try {
-      final res = await http.post(
+      final res = await _pooled.post(
         Uri.parse(
           '$_baseUrl/api/v1/files/rename',
         ),
@@ -3633,7 +3740,7 @@ class ApiService {
           'old_path': oldPath,
           'new_name': newName,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -3660,7 +3767,7 @@ class ApiService {
     required String path,
   }) async {
     try {
-      final res = await http.delete(
+      final res = await _pooled.delete(
         Uri.parse(
           '$_baseUrl/api/v1/files/delete',
         ),
@@ -3668,7 +3775,7 @@ class ApiService {
         body: jsonEncode({
           'target_path': path,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -3706,12 +3813,12 @@ class ApiService {
   static Future<ApiResult<List<Map<String, dynamic>>>>
       fetchAllowedFoldersResult() async {
     try {
-      final res = await http.get(
+      final res = await _pooled.get(
         Uri.parse(
           '$_baseUrl/api/v1/folders/allowed',
         ),
         headers: _authHeaders(),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -3772,12 +3879,12 @@ class ApiService {
     int folderId,
   ) async {
     try {
-      final res = await http.delete(
+      final res = await _pooled.delete(
         Uri.parse(
           '$_baseUrl/api/v1/folders/allowed/$folderId',
         ),
         headers: _authHeaders(),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -3813,7 +3920,7 @@ class ApiService {
     required String absolutePath,
   }) async {
     try {
-      final res = await http.post(
+      final res = await _pooled.post(
         Uri.parse(
           '$_baseUrl/api/v1/folders/allow',
         ),
@@ -3822,7 +3929,7 @@ class ApiService {
           'folder_alias': folderAlias,
           'absolute_path': absolutePath,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -4386,6 +4493,17 @@ class ApiService {
         _connectionMode = 'local';
         notificationConnectionChecks.value++;
 
+        // S9/Phase 1: a NEW laptop identity was just trusted and saved
+        // as the pin. Drop every pooled socket opened before this pin
+        // existed so nothing from an untrusted attempt is reused
+        // (PERFORMANCE_REVIEW 8.5.5).
+        HttpPool.invalidate();
+
+        // F5: this phone could not talk to the laptop before; the tab
+        // screens should now load their data.
+        connectionRestored.value = false;
+        connectionRestored.value = true;
+
         cancelSecurePairing();
 
         return true;
@@ -4445,8 +4563,16 @@ class ApiService {
     var sent = 0;
     var cancelled = false;
 
+    // F2, upload path: the pump must not hang forever on a connection
+    // that stops moving, but a fixed timeout on send() cannot be used -
+    // the laptop replies only after the WHOLE body has arrived, so any
+    // send() cap would kill legitimate large uploads on slow Wi-Fi.
+    // Instead the stall clock resets on every chunk: a transfer that is
+    // still flowing runs for as long as it needs, and a dead one is
+    // aborted after 90 s without data (the sink close below makes the
+    // request fail, so the laptop writes nothing).
     try {
-      await for (final chunk in body) {
+      await for (final chunk in body.timeout(const Duration(seconds: 90))) {
         if (isCancelled != null && isCancelled()) {
           cancelled = true;
           break;
@@ -4527,6 +4653,10 @@ class ApiService {
       http.StreamedResponse streamedResponse;
 
       try {
+        // Deliberately NOT capped with a Duration: the laptop answers
+        // only after the full body is uploaded, so capping send() would
+        // abort large uploads regardless of link speed. A stalled
+        // connection is caught by the pump's per-chunk watchdog above.
         streamedResponse = await client.send(request);
       } catch (e) {
         final stoppedEarly = await pump.catchError((Object _) => true);
@@ -4599,14 +4729,14 @@ class ApiService {
     String newName,
   ) async {
     try {
-      final res = await http.post(
+      final res = await _pooled.post(
         Uri.parse('$_baseUrl/api/v1/files/rename'),
         headers: _authHeaders(),
         body: jsonEncode({
           'old_path': oldPath,
           'new_name': newName,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -4644,13 +4774,13 @@ class ApiService {
     required String path,
   }) async {
     try {
-      final res = await http.delete(
+      final res = await _pooled.delete(
         Uri.parse('$_baseUrl/api/v1/files/delete'),
         headers: _authHeaders(),
         body: jsonEncode({
           'target_path': path,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -4689,14 +4819,14 @@ class ApiService {
     String folderName,
   ) async {
     try {
-      final res = await http.post(
+      final res = await _pooled.post(
         Uri.parse('$_baseUrl/api/v1/files/create-folder'),
         headers: _authHeaders(),
         body: jsonEncode({
           'parent_directory': parentPath ?? '',
           'folder_name': folderName,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -4761,8 +4891,7 @@ class ApiService {
 
   static Future<ExportSupport> _exportHealth(String base) async {
     try {
-      final res = await http
-          .get(Uri.parse('$base/api/v1/health'))
+      final res = await _pooled.get(Uri.parse('$base/api/v1/health'))
           .timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) return ExportSupport.unreachable;
       final data = jsonDecode(res.body);
@@ -4840,8 +4969,7 @@ class ApiService {
     }
 
     try {
-      final res = await http
-          .post(
+      final res = await _pooled.post(
             Uri.parse('$base/api/v1/exports'),
             headers: _authHeaders(),
             body: jsonEncode(<String, dynamic>{
@@ -4889,8 +5017,7 @@ class ApiService {
     if (base == null) return null;
 
     try {
-      final res = await http
-          .get(
+      final res = await _pooled.get(
             Uri.parse('$base/api/v1/exports/${Uri.encodeComponent(jobId)}'),
             headers: _authHeaders(),
           )
@@ -4915,8 +5042,7 @@ class ApiService {
     if (base == null) return null;
 
     try {
-      final res = await http
-          .get(
+      final res = await _pooled.get(
             Uri.parse('$base/api/v1/exports'),
             headers: _authHeaders(),
           )
@@ -4946,8 +5072,7 @@ class ApiService {
     if (base == null) return false;
 
     try {
-      final res = await http
-          .post(
+      final res = await _pooled.post(
             Uri.parse(
               '$base/api/v1/exports/${Uri.encodeComponent(jobId)}/cancel',
             ),

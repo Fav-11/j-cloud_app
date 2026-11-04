@@ -6,6 +6,8 @@ import '../services/online_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_snack_bar.dart';
+import '../widgets/entrance_item.dart';
+import '../widgets/delayed_spinner.dart';
 
 /// Device management (P5 #19).
 ///
@@ -220,9 +222,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
         title: const Text('Devices'),
       ),
       body: _loading
-          ? const Center(
-              child: CircularProgressIndicator(color: AppColors.accent),
-            )
+          // DelayedSpinner: a load that finishes instantly shows
+          // nothing at all instead of a spinner flash.
+          ? const Center(child: DelayedSpinner())
           : RefreshIndicator(
               onRefresh: _load,
               color: AppColors.accent,
@@ -251,15 +253,31 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 48),
                       child: Center(
-                        child: Text(
-                          'No laptops registered to your account yet.',
-                          style: TextStyle(color: AppColors.textSecondary),
+                        child: EntranceItem(
+                          index: 0,
+                          child: Text(
+                            'No laptops registered to your account yet.',
+                            style: TextStyle(color: AppColors.textSecondary),
+                          ),
                         ),
                       ),
                     )
                   else
-                    for (final d in _devices)
-                      if (d is Map<String, dynamic>) _buildDeviceCard(d),
+                    // whereType filters non-map entries (as the old `is`
+                    // guard did); toList materialises it so asMap can
+                    // pair each card with its stagger index.
+                    for (final entry in _devices
+                        .whereType<Map<String, dynamic>>()
+                        .toList()
+                        .asMap()
+                        .entries)
+                      // Staggered entrance on the device cards (capped
+                      // by AppMotion; replays only after a refresh
+                      // because _load rebuilds the whole list).
+                      EntranceItem(
+                        index: entry.key,
+                        child: _buildDeviceCard(entry.value),
+                      ),
                 ],
               ),
             ),

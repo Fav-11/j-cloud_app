@@ -29,6 +29,7 @@ import '../screens/subscription_screen.dart';
 import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import 'pressable_scale.dart';
 
 /// Which plan the user needs.
 enum UpgradeTarget {
@@ -121,14 +122,17 @@ class UpgradeDialog {
                 style: TextStyle(color: AppColors.textSecondary),
               ),
             ),
-            ElevatedButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.accent,
-                foregroundColor: Colors.black,
-              ),
-              child: Text(
-                isPremium ? 'Upgrade to Premium' : 'Upgrade to Basic',
+            // Press compress on the action the user is about to take.
+            PressableScale(
+              child: ElevatedButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.accent,
+                  foregroundColor: Colors.black,
+                ),
+                child: Text(
+                  isPremium ? 'Upgrade to Premium' : 'Upgrade to Basic',
+                ),
               ),
             ),
           ],

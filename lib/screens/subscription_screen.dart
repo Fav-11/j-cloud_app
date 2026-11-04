@@ -11,6 +11,9 @@ import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../utils/app_log.dart';
 import '../widgets/app_snack_bar.dart';
+import '../widgets/entrance_item.dart';
+import '../widgets/pressable_scale.dart';
+import '../widgets/delayed_spinner.dart';
 
 class SubscriptionScreen extends StatefulWidget {
   const SubscriptionScreen({super.key});
@@ -405,39 +408,44 @@ class _SubscriptionScreenState
     required String text,
     required VoidCallback? onPressed,
   }) {
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.accent,
-          foregroundColor: Colors.black,
-          padding: const EdgeInsets.symmetric(
-            vertical: 14,
-          ),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(
-              AppRadius.md,
+    // Primary payment action: press compress in the app motion
+    // language. PressableScale is a raw Listener, so the button keeps
+    // full tap ownership and the disabled state never double-fires.
+    return PressableScale(
+      child: SizedBox(
+        width: double.infinity,
+        child: ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.accent,
+            foregroundColor: Colors.black,
+            padding: const EdgeInsets.symmetric(
+              vertical: 14,
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(
+                AppRadius.md,
+              ),
             ),
           ),
+          onPressed:
+              (_isPaymentLoading || onPressed == null) ? null : onPressed,
+          child: _isPaymentLoading
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.black,
+                  ),
+                )
+              : Text(
+                  text,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
+                ),
         ),
-        onPressed:
-            (_isPaymentLoading || onPressed == null) ? null : onPressed,
-        child: _isPaymentLoading
-            ? const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Colors.black,
-                ),
-              )
-            : Text(
-                text,
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 15,
-                ),
-              ),
       ),
     );
   }
@@ -952,36 +960,38 @@ class _SubscriptionScreenState
                 ),
               ),
               const SizedBox(height: AppSpacing.md),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.accent,
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.md),
+              PressableScale(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.accent,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                      ),
                     ),
+                    onPressed: _isVerifyingPayment
+                        ? null
+                        : _verifyPendingPayment,
+                    child: _isVerifyingPayment
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.black,
+                            ),
+                          )
+                        : const Text(
+                            'Check payment status',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
                   ),
-                  onPressed: _isVerifyingPayment
-                      ? null
-                      : _verifyPendingPayment,
-                  child: _isVerifyingPayment
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.black,
-                          ),
-                        )
-                      : const Text(
-                          'Check payment status',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                          ),
-                        ),
                 ),
               ),
             ],
@@ -1135,8 +1145,12 @@ class _SubscriptionScreenState
 
   /// Durable success card shown after the backend confirms a payment.
   /// Unlike a snackbar, it persists until the user dismisses it.
+  /// Arrives with the app's one-shot entrance (zero stagger) — success
+  /// should be noticed; the card itself stays still afterwards.
   Widget _buildPaymentConfirmedCard() {
-    return Container(
+    return EntranceItem(
+      index: 0,
+      child: Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: AppSpacing.lg),
       padding: const EdgeInsets.all(AppSpacing.lg),
@@ -1169,6 +1183,7 @@ class _SubscriptionScreenState
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -1204,11 +1219,8 @@ class _SubscriptionScreenState
       ),
 
       body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(
-                color: AppColors.accent,
-              ),
-            )
+          // Same no-flash spinner contract as the other screens.
+          ? const Center(child: DelayedSpinner())
           : RefreshIndicator(
               onRefresh: _loadData,
               color: AppColors.accent,

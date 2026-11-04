@@ -4,6 +4,7 @@ import 'package:my_cloud_app/screens/root_shell.dart';
 import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/delayed_spinner.dart';
 import 'login_screen.dart';
 import '../utils/app_log.dart';
 
@@ -86,7 +87,12 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
     AppLog.d('ConnectionScreen', 'Checking saved local session…');
 
-    final paired = await ApiService.hasValidLocalSession();
+    // F5: an authenticated /api/v1/system/info probe cannot succeed
+    // while offline, so do not spend its (bounded) timeout there. The
+    // pair prompt still shows; it is a UX hint, never an authority -
+    // the laptop itself keeps enforcing its own authorization.
+    final paired =
+        !ApiService.isOffline && await ApiService.hasValidLocalSession();
 
     if (!mounted) return;
 
@@ -135,9 +141,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                 ),
                 const SizedBox(height: AppSpacing.md),
                 if (_connecting) ...[
-                  const CircularProgressIndicator(
-                    color: AppColors.accent,
-                  ),
+                  // Fade in instead of flashing if the handshake is
+                  // nearly instant.
+                  const DelayedSpinner(),
                   const SizedBox(height: AppSpacing.lg),
                   Text(
                     'Connecting to your laptop...',

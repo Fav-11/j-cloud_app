@@ -7,6 +7,7 @@ import '../services/api_service.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/nav_bounce_icon.dart';
 import 'allowed_folder_browser.dart';
 import 'home_tab.dart';
 import 'pairing_screen.dart';
@@ -39,17 +40,30 @@ class _RootShellState extends State<RootShell> {
 
   final GlobalKey<AllowedFolderBrowserState> _foldersKey =
       GlobalKey<AllowedFolderBrowserState>();
-  late final List<Widget> _tabs;
+
+  // F4: only tabs a user has actually opened get built. The original
+  // code constructed all four children up front (IndexedStack does this
+  // the moment it mounts), so Home, Files, Transfers and Settings all
+  // issued their network work during the first frame. Each visited tab
+  // is kept alive afterwards, so switching tabs never rebuilds state.
+  final Set<int> _visitedTabs = <int>{0};
+
+  Widget _tab(int index) {
+    switch (index) {
+      case 1:
+        return AllowedFolderBrowser(key: _foldersKey);
+      case 2:
+        return const TransfersScreen();
+      case 3:
+        return const SettingsTab();
+      default:
+        return const HomeTab();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _tabs = [
-      const HomeTab(),
-      AllowedFolderBrowser(key: _foldersKey),
-      const TransfersScreen(),
-      const SettingsTab(),
-    ];
     // F10 Phase 3: at app start, show cloud saves the laptop is still
     // working on or that finished while the app was closed.
     unawaited(TransferManager.instance.restoreCloudSaves());
@@ -64,7 +78,10 @@ class _RootShellState extends State<RootShell> {
     setState(() => _retryingOnline = true);
 
     // Refreshes the plan too; the banner hides itself on success.
-    await ApiService.fetchSubscriptionStatus();
+    // An explicit user retry must reach the network even though a
+    // recent fetch may still sit inside fetchSubscriptionStatus's
+    // reusable window (Phase 2 TTL), so refresh is forced.
+    await ApiService.fetchSubscriptionStatus(forceRefresh: true);
 
     if (!mounted) return;
 
@@ -200,7 +217,12 @@ class _RootShellState extends State<RootShell> {
             Expanded(
               child: IndexedStack(
                 index: _currentIndex,
-                children: _tabs,
+                children: [
+                  for (int i = 0; i < 4; i++)
+                    _visitedTabs.contains(i)
+                        ? _tab(i)
+                        : const SizedBox.shrink(),
+                ],
               ),
             ),
           ],
@@ -212,30 +234,63 @@ class _RootShellState extends State<RootShell> {
         selectedItemColor: AppColors.accent,
         unselectedItemColor: AppColors.textTertiary,
         onTap: (index) {
+          final wasVisited = _visitedTabs.contains(index);
+
+          setState(() {
+            _visitedTabs.add(index);
+            _currentIndex = index;
+          });
+
           if (index == 1) {
-            _foldersKey.currentState?.refresh();
+            // F4: the Files tab builds on first open, so its State does
+            // not exist yet when the tap handler runs. Refresh after the
+            // frame that created it; on later visits refresh directly.
+            // The browser still loads its own data in initState, so an
+            // uncached refresh() is only the existing pull-to-refresh
+            // path either way.
+            if (wasVisited) {
+              _foldersKey.currentState?.refresh();
+            } else {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _foldersKey.currentState?.refresh();
+              });
+            }
           }
           // F10 Phase 3: refresh cloud saves when Transfers is opened.
           if (index == 2) {
             unawaited(TransferManager.instance.restoreCloudSaves());
           }
-          setState(() => _currentIndex = index);
         },
-        items: const [
+        // Task 2: each icon carries the small settle-on-select pop.
+        // Colours are still applied by the bar's selected/unselected
+        // item colours; nothing animates on first open.
+        items: [
           BottomNavigationBarItem(
-            icon: Icon(LucideIcons.layoutGrid),
+            icon: NavBounceIcon(
+              icon: LucideIcons.layoutGrid,
+              selected: _currentIndex == 0,
+            ),
             label: 'Home',
           ),
           BottomNavigationBarItem(
-            icon: Icon(LucideIcons.folder),
+            icon: NavBounceIcon(
+              icon: LucideIcons.folder,
+              selected: _currentIndex == 1,
+            ),
             label: 'Files',
           ),
           BottomNavigationBarItem(
-            icon: Icon(LucideIcons.arrowUpDown),
+            icon: NavBounceIcon(
+              icon: LucideIcons.arrowUpDown,
+              selected: _currentIndex == 2,
+            ),
             label: 'Transfers',
           ),
           BottomNavigationBarItem(
-            icon: Icon(LucideIcons.settings),
+            icon: NavBounceIcon(
+              icon: LucideIcons.settings,
+              selected: _currentIndex == 3,
+            ),
             label: 'Settings',
           ),
         ],

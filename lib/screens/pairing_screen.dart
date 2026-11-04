@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../services/api_service.dart';
+import '../widgets/pressable_scale.dart';
 import 'root_shell.dart';
 
 class PairDeviceScreen extends StatefulWidget {
@@ -281,16 +282,19 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                 ),
               ],
               const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: ElevatedButton(
-                  onPressed: _isBusy
-                      ? null
-                      : (_codeShowing ? _pairLaptop : _startPairing),
-                  child: _isBusy
-                      ? const CircularProgressIndicator()
-                      : Text(_codeShowing ? 'PAIR LAPTOP' : 'START PAIRING'),
+              // Press compress on the primary pairing action.
+              PressableScale(
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: ElevatedButton(
+                    onPressed: _isBusy
+                        ? null
+                        : (_codeShowing ? _pairLaptop : _startPairing),
+                    child: _isBusy
+                        ? const CircularProgressIndicator()
+                        : Text(_codeShowing ? 'PAIR LAPTOP' : 'START PAIRING'),
+                  ),
                 ),
               ),
               if (_codeShowing) ...[

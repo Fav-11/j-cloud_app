@@ -10,6 +10,7 @@ import '../services/cloud/cloud_source.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_snack_bar.dart';
+import '../widgets/delayed_spinner.dart';
 
 /// The folder the user chose.
 class CloudFolderChoice {
@@ -280,9 +281,9 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
 
   Widget _body() {
     if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: AppColors.accent),
-      );
+      // No-flash contract: quick loads show nothing, slow loads fade
+      // the spinner in.
+      return const Center(child: DelayedSpinner());
     }
 
     final error = _error;
