@@ -36,6 +36,15 @@ void main() {
     expect(PushNotificationPolicy.tokenOwner('header.$payload.signature'), 13);
     expect(PushNotificationPolicy.tokenOwner('malformed'), isNull);
   });
+  test('server restart is a generic laptop event, never a raw payload', () {
+    expect(
+      PushNotificationPolicy.eventText['server_restarted'],
+      'Your laptop server restarted and is back online.',
+    );
+    expect(PushNotificationPolicy.isLaptopEvent('server_restarted'), isTrue);
+    expect(PushNotificationPolicy.isCloudSaveEvent('server_restarted'), isFalse);
+  });
+
   test('non-integer and invalid owner claims rejected', () {
     for (final owner in [null, -1, 0, true, '13']) {
       final payload = base64Url.encode(utf8.encode(jsonEncode({'user_id': owner})));

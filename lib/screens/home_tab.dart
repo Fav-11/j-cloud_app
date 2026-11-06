@@ -357,10 +357,10 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
     return Row(
       children: [
         Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-              ),
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
         const SizedBox(width: 6),
         Text(
           shortLabel,
@@ -392,11 +392,11 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
   /// Builds the connection type row with type, status, and latency.
   Widget _buildConnectionTypeRow() {
     final isConnected = ApiService.isConnected;
-    
+
     // Determine status color
     Color statusColor;
     String statusText;
-    
+
     if (!isConnected) {
       statusColor = AppColors.danger;
       statusText = 'Disconnected';
@@ -449,7 +449,7 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
           ],
         ),
         // Latency display
-        if (isConnected && _connectionLatency != null) ...[ 
+        if (isConnected && _connectionLatency != null) ...[
           const SizedBox(height: 4),
           Row(
             children: [
@@ -701,7 +701,8 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                     final data = result.data!;
                     final cpu = data['cpu'] as Map<String, dynamic>? ?? {};
                     final ram = data['ram'] as Map<String, dynamic>? ?? {};
-                    final windows = data['windows'] as Map<String, dynamic>? ?? {};
+                    final windows =
+                        data['windows'] as Map<String, dynamic>? ?? {};
 
                     return Column(
                       children: [
@@ -716,11 +717,14 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                             ),
                             _SystemInfoRow(
                               label: 'Usage',
-                              value: '${(cpu['usage_percent'] ?? 0).toStringAsFixed(1)}%',
+                              value:
+                                  '${(cpu['usage_percent'] ?? 0).toStringAsFixed(1)}%',
                               trailing: LinearProgressIndicator(
-                                value: ((cpu['usage_percent'] ?? 0) / 100).clamp(0.0, 1.0),
+                                value: ((cpu['usage_percent'] ?? 0) / 100)
+                                    .clamp(0.0, 1.0),
                                 backgroundColor: AppColors.background,
-                                valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                    AppColors.accent),
                                 minHeight: 6,
                               ),
                             ),
@@ -754,16 +758,21 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                             ),
                             _SystemInfoRow(
                               label: 'Usage',
-                              value: '${(ram['usage_percent'] ?? 0).toStringAsFixed(1)}%',
+                              value:
+                                  '${(ram['usage_percent'] ?? 0).toStringAsFixed(1)}%',
                               trailing: LinearProgressIndicator(
-                                value: ((ram['usage_percent'] ?? 0) / 100).clamp(0.0, 1.0),
+                                value: ((ram['usage_percent'] ?? 0) / 100)
+                                    .clamp(0.0, 1.0),
                                 backgroundColor: AppColors.background,
-                                valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                    AppColors.accent),
                                 minHeight: 6,
                               ),
                             ),
                           ],
                         ),
+
+                        const SizedBox(height: 12),
 
                         // Windows Info Card
                         _SystemInfoCard(
@@ -772,7 +781,8 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                           children: [
                             _SystemInfoRow(
                               label: 'Version',
-                              value: windows['version']?.toString() ?? 'Unknown',
+                              value:
+                                  windows['version']?.toString() ?? 'Unknown',
                             ),
                             _SystemInfoRow(
                               label: 'Build',
@@ -780,11 +790,13 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                             ),
                             _SystemInfoRow(
                               label: 'Edition',
-                              value: windows['edition']?.toString() ?? 'Unknown',
+                              value:
+                                  windows['edition']?.toString() ?? 'Unknown',
                             ),
                             _SystemInfoRow(
                               label: 'Device Name',
-                              value: windows['computer_name']?.toString() ?? 'Unknown',
+                              value: windows['computer_name']?.toString() ??
+                                  'Unknown',
                             ),
                           ],
                         ),
@@ -1331,7 +1343,8 @@ class ContainerSkeleton extends StatelessWidget {
 String _formatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-  if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  if (bytes < 1024 * 1024 * 1024)
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
 }
 

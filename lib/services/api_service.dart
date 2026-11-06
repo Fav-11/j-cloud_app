@@ -3841,6 +3841,92 @@ class ApiService {
     }
   }
 
+  // ------------------------------------------------------------
+  // Laptop server restart
+  // ------------------------------------------------------------
+  //
+  // The paired laptop restarts its own server on request. It replies
+  // with 202 before stopping, so a success here means the restart has
+  // started; waitForLaptopRestart() follows it to a healthy server.
+
+  static Future<ApiResult<Map<String, dynamic>>> restartLaptopServer() async {
+    try {
+      final res = await _pooled
+          .post(
+            Uri.parse('$_baseUrl/api/v1/system/restart'),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 30));
+
+      if (res.statusCode == 401) {
+        await _handleUnauthorized();
+
+        return ApiResult<Map<String, dynamic>>.failure(
+          _failureFromResponse(res),
+        );
+      }
+
+      if (res.statusCode == 202 || res.statusCode == 200) {
+        final decoded = res.body.isEmpty ? null : jsonDecode(res.body);
+
+        return ApiResult<Map<String, dynamic>>.success(
+          decoded is Map<String, dynamic> ? decoded : <String, dynamic>{},
+        );
+      }
+
+      if (res.statusCode == 404) {
+        return ApiResult<Map<String, dynamic>>.error(
+          FailureKind.notFound,
+          'Update My Cloud on your laptop to restart it from here.',
+          scope: ApiScope.laptop,
+          statusCode: res.statusCode,
+        );
+      }
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromResponse(res),
+      );
+    } catch (e) {
+      return ApiResult<Map<String, dynamic>>.failure(
+        _failureFromException(e),
+      );
+    }
+  }
+
+  /// Waits for the restarted laptop to answer its health endpoint.
+  ///
+  /// A quick tunnel may come back with a different address, so after a
+  /// first wait the saved address is re-resolved once. Returns true only
+  /// when the laptop actually answers again.
+  static Future<bool> waitForLaptopRestart({
+    Duration timeout = const Duration(seconds: 90),
+    Duration interval = const Duration(seconds: 2),
+  }) async {
+    final startedAt = DateTime.now();
+    final deadline = startedAt.add(timeout);
+    final resolveAfter = startedAt.add(const Duration(seconds: 30));
+
+    var reResolved = false;
+
+    while (DateTime.now().isBefore(deadline)) {
+      if (await _checkHealth(_baseUrl)) return true;
+
+      if (!reResolved && DateTime.now().isAfter(resolveAfter)) {
+        reResolved = true;
+
+        try {
+          await resolveActiveUrl();
+        } catch (_) {
+          // Keep probing the last known address.
+        }
+      }
+
+      await Future<void>.delayed(interval);
+    }
+
+    return false;
+  }
+
   static Future<void> _saveWakeInfo(Map<String, dynamic> wake) async {
     try {
       final prefs = await SharedPreferences.getInstance();

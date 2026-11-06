@@ -9,6 +9,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/delayed_spinner.dart';
+import '../widgets/restart_laptop_server_tile.dart';
 import 'subscription_screen.dart';
 import 'allowed_folders_screen.dart';
 import 'devices_screen.dart';
@@ -968,6 +969,17 @@ class _SettingsTabState extends State<SettingsTab> {
                 // F6: lid choice and Wake-on-LAN.
                 const SizedBox(height: AppSpacing.xxl),
                 const _LaptopPowerSection(),
+                const SizedBox(height: AppSpacing.xxl),
+                const Text(
+                  'Laptop server',
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                const RestartLaptopServerTile(),
               ],
             ),
     );

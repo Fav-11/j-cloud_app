@@ -35,6 +35,15 @@ class RootShell extends StatefulWidget {
 class _RootShellState extends State<RootShell> {
   int _currentIndex = 0;
 
+  /// Drives the tab pages. Swipes and bottom-bar taps both move this
+  /// controller, so the two navigation paths always stay in sync.
+  final PageController _pageController = PageController();
+
+  /// True while a bottom-bar tap is animating the pages. onPageChanged
+  /// is ignored during that window so a multi-page jump (Home -> Settings)
+  /// never activates the tabs it passes over.
+  bool _animatingToTab = false;
+
   /// Dismissed locally so the prompt can be closed without re-login.
   bool _pairPromptDismissed = false;
 
@@ -59,6 +68,82 @@ class _RootShellState extends State<RootShell> {
       default:
         return const HomeTab();
     }
+  }
+
+  /// Side effects that belong to opening [index]. Both navigation paths
+  /// (swipe and tap) end up here, so they behave identically.
+  void _activateTab(int index) {
+    final wasVisited = _visitedTabs.contains(index);
+
+    if (index == 1) {
+      // F4: the Files tab builds on first open, so its State does
+      // not exist yet when this runs. Refresh after the frame that
+      // created it; on later visits refresh directly.
+      if (wasVisited) {
+        _foldersKey.currentState?.refresh();
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _foldersKey.currentState?.refresh();
+        });
+      }
+    }
+
+    // F10 Phase 3: refresh cloud saves when Transfers is opened.
+    if (index == 2) {
+      unawaited(TransferManager.instance.restoreCloudSaves());
+    }
+
+    _visitedTabs.add(index);
+  }
+
+  /// Called when a swipe settles on a new page.
+  void _onPageChanged(int index) {
+    if (_animatingToTab) return;
+    if (index == _currentIndex) return;
+
+    setState(() => _currentIndex = index);
+    _activateTab(index);
+  }
+
+  /// Bottom-bar tap. The bar and icons update immediately; the pages
+  /// follow with the same lightweight animation a swipe uses.
+  Future<void> _selectTab(int index) async {
+    if (index == _currentIndex) {
+      // Tapping the tab you are already on keeps the previous behaviour.
+      _activateTab(index);
+      return;
+    }
+
+    setState(() => _currentIndex = index);
+
+    _animatingToTab = true;
+    try {
+      await _pageController.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    } finally {
+      _animatingToTab = false;
+    }
+
+    if (!mounted) return;
+
+    // A swipe can interrupt the tap animation. Trust where the pages
+    // actually settled so the bar and the visible tab never disagree.
+    final settled = _pageController.page?.round() ?? index;
+    if (settled != _currentIndex) {
+      setState(() => _currentIndex = settled);
+      _activateTab(settled);
+    } else {
+      _activateTab(index);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
   }
 
   @override
@@ -215,14 +300,17 @@ class _RootShellState extends State<RootShell> {
                 child: _buildPairPrompt(),
               ),
             Expanded(
-              child: IndexedStack(
-                index: _currentIndex,
-                children: [
-                  for (int i = 0; i < 4; i++)
-                    _visitedTabs.contains(i)
-                        ? _tab(i)
-                        : const SizedBox.shrink(),
-                ],
+              // PageView gives the horizontal swipe between tabs and the
+              // slide transition in one, natively. Pages are still built
+              // lazily: a tab only exists once it is swiped or tapped
+              // into view, and _KeepAlivePage then preserves its state.
+              child: PageView.builder(
+                controller: _pageController,
+                onPageChanged: _onPageChanged,
+                itemCount: 4,
+                itemBuilder: (context, index) {
+                  return _KeepAlivePage(child: _tab(index));
+                },
               ),
             ),
           ],
@@ -233,34 +321,7 @@ class _RootShellState extends State<RootShell> {
         backgroundColor: AppColors.surface,
         selectedItemColor: AppColors.accent,
         unselectedItemColor: AppColors.textTertiary,
-        onTap: (index) {
-          final wasVisited = _visitedTabs.contains(index);
-
-          setState(() {
-            _visitedTabs.add(index);
-            _currentIndex = index;
-          });
-
-          if (index == 1) {
-            // F4: the Files tab builds on first open, so its State does
-            // not exist yet when the tap handler runs. Refresh after the
-            // frame that created it; on later visits refresh directly.
-            // The browser still loads its own data in initState, so an
-            // uncached refresh() is only the existing pull-to-refresh
-            // path either way.
-            if (wasVisited) {
-              _foldersKey.currentState?.refresh();
-            } else {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) _foldersKey.currentState?.refresh();
-              });
-            }
-          }
-          // F10 Phase 3: refresh cloud saves when Transfers is opened.
-          if (index == 2) {
-            unawaited(TransferManager.instance.restoreCloudSaves());
-          }
-        },
+        onTap: _selectTab,
         // Task 2: each icon carries the small settle-on-select pop.
         // Colours are still applied by the bar's selected/unselected
         // item colours; nothing animates on first open.
@@ -296,5 +357,28 @@ class _RootShellState extends State<RootShell> {
         ],
       ),
     );
+  }
+}
+/// Keeps a root-shell tab alive once it has been opened, so swiping or
+/// tapping away and back never rebuilds its state (the behaviour the
+/// previous IndexedStack provided).
+class _KeepAlivePage extends StatefulWidget {
+  const _KeepAlivePage({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeepAlivePage> createState() => _KeepAlivePageState();
+}
+
+class _KeepAlivePageState extends State<_KeepAlivePage>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }
