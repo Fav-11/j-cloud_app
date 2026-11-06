@@ -52,12 +52,23 @@ class PaymentVerifyResult {
   /// Human-readable, safe message for display.
   final String message;
 
+  /// True when the backend confirmed the payment but withheld the
+  /// entitlement because the account email is not verified. The
+  /// confirmed payment is preserved for reconciliation, not lost.
+  final bool emailVerificationRequired;
+
+  /// True when THIS call applied the entitlement. False on an
+  /// already-applied reference: reconciliation is idempotent.
+  final bool appliedNow;
+
   const PaymentVerifyResult({
     required this.verified,
     required this.authenticated,
     required this.plan,
     required this.subscriptionStatus,
     required this.message,
+    this.emailVerificationRequired = false,
+    this.appliedNow = false,
   });
 
   factory PaymentVerifyResult.success({
@@ -82,6 +93,40 @@ class PaymentVerifyResult {
       message: message ??
           'We have not confirmed your payment yet. '
               'If you were charged, it will appear shortly.',
+    );
+  }
+
+  /// The payment is confirmed and belongs to this account, but the
+  /// backend requires email verification before applying it.
+  factory PaymentVerifyResult.requiresEmailVerification({String? message}) {
+    return PaymentVerifyResult(
+      verified: false,
+      authenticated: true,
+      plan: '',
+      subscriptionStatus: '',
+      message: message ??
+          'Verify your email address to apply this payment. '
+              'Your payment is safe.',
+      emailVerificationRequired: true,
+    );
+  }
+
+  /// Reconciliation outcome. [applied] is false when a late webhook
+  /// had already applied the same reference.
+  factory PaymentVerifyResult.reconciled({
+    required String plan,
+    required String subscriptionStatus,
+    required bool applied,
+  }) {
+    return PaymentVerifyResult(
+      verified: true,
+      authenticated: true,
+      plan: plan,
+      subscriptionStatus: subscriptionStatus,
+      message: applied
+          ? 'Payment confirmed. Your plan is active.'
+          : 'This payment was already applied. Your plan is up to date.',
+      appliedNow: applied,
     );
   }
 
@@ -300,6 +345,15 @@ class OnlineService {
 
         if (detail is String && detail.trim().isNotEmpty) {
           return detail.trim();
+        }
+
+        // Coded errors: {"detail": {"code": ..., "message": ...}}.
+        if (detail is Map) {
+          final message = detail['message'];
+
+          if (message is String && message.trim().isNotEmpty) {
+            return message.trim();
+          }
         }
       }
     } catch (_) {
@@ -696,6 +750,30 @@ class OnlineService {
     );
   }
 
+  /// Reads a coded error body: {"detail": {"code": ..., "message": ...}}.
+  /// Returns nulls when the body is not in that shape.
+  static Map<String, String?> _codedDetail(String body) {
+    String? code;
+    String? message;
+
+    try {
+      final decoded = jsonDecode(body);
+      final detail = decoded is Map ? decoded['detail'] : null;
+
+      if (detail is Map) {
+        final c = detail['code'];
+        final m = detail['message'];
+
+        if (c is String) code = c;
+        if (m is String) message = m;
+      }
+    } catch (_) {
+      // Not JSON.
+    }
+
+    return {'code': code, 'message': message};
+  }
+
   static ApiFailure _onlineFailure(
     http.Response res, {
     String fallback = 'Something went wrong. Please try again.',
@@ -730,6 +808,7 @@ class OnlineService {
       message: message,
       scope: ApiScope.online,
       statusCode: status,
+      code: _codedDetail(res.body)['code'],
     );
   }
 
@@ -1188,6 +1267,16 @@ class OnlineService {
       }
 
       if (res.statusCode == 403) {
+        final coded = _codedDetail(res.body);
+
+        // A confirmed payment withheld only because the account is
+        // unverified: preserved by the backend, not a failure.
+        if (coded['code'] == 'email_verification_required') {
+          return PaymentVerifyResult.requiresEmailVerification(
+            message: coded['message'],
+          );
+        }
+
         return PaymentVerifyResult.notAuthenticated(
           message: _safeDetail(
             res.body,
@@ -1231,6 +1320,139 @@ class OnlineService {
         print('OnlineService verifyPayment error: $e');
       }
 
+      return PaymentVerifyResult.unreachable();
+    }
+  }
+
+  /// Activates the account's seven-day Premium trial.
+  ///
+  /// The client sends NOTHING: eligibility, email verification and the
+  /// trial window are all decided by the backend, which is the only
+  /// authority on whether a trial exists. A coded 403
+  /// (`email_verification_required`) means the user must verify first; a
+  /// 409 means the trial was already used.
+  static Future<ApiResult<Map<String, dynamic>>> activateTrial() async {
+    try {
+      final res = await _sendWithRefresh(
+        (token) => _pooled.post(
+          Uri.parse('$_onlineBaseUrl/api/v1/subscriptions/trial/activate'),
+          headers: _headers(token),
+          body: jsonEncode(const <String, dynamic>{}),
+        ),
+      );
+
+      if (res == null) return _signedOut<Map<String, dynamic>>();
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+
+        if (data is Map<String, dynamic> && data['status'] == 'success') {
+          return ApiResult<Map<String, dynamic>>.success(data);
+        }
+
+        return ApiResult<Map<String, dynamic>>.failure(
+          const ApiFailure(
+            kind: FailureKind.malformedResponse,
+            message: 'The trial could not be started. Please try again.',
+            scope: ApiScope.online,
+            statusCode: 200,
+          ),
+        );
+      }
+
+      AppLog.w('OnlineService', 'Trial activation failed: ${res.statusCode}');
+
+      return ApiResult<Map<String, dynamic>>.failure(
+        _onlineFailure(
+          res,
+          fallback: 'Could not activate the free trial. Please try again.',
+        ),
+      );
+    } catch (e) {
+      AppLog.w('OnlineService', 'Trial activation error: $e');
+      return ApiResult<Map<String, dynamic>>.failure(_errorFailure(e));
+    }
+  }
+
+  /// Reconciles a payment the backend preserved while the account was
+  /// unverified, after the account has verified its email.
+  ///
+  /// The backend re-queries Paystack, revalidates reference/amount/
+  /// currency/plan/customer email, requires the CURRENT database
+  /// verification state, and applies through the one idempotent
+  /// entitlement path. The client supplies only its own reference.
+  static Future<PaymentVerifyResult> reconcilePayment(
+    String reference,
+  ) async {
+    final trimmed = reference.trim();
+
+    if (trimmed.isEmpty) {
+      return PaymentVerifyResult.invalidReference();
+    }
+
+    try {
+      final res = await _sendWithRefresh(
+        (token) => _pooled.post(
+          Uri.parse('$_onlineBaseUrl/api/v1/subscriptions/reconcile'),
+          headers: _headers(token),
+          body: jsonEncode({
+            'reference': trimmed,
+          }),
+        ),
+      );
+
+      if (res == null) return PaymentVerifyResult.notAuthenticated();
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+
+        if (data is Map<String, dynamic> && data['status'] == 'success') {
+          return PaymentVerifyResult.reconciled(
+            plan: (data['plan'] ?? '').toString(),
+            subscriptionStatus:
+                (data['subscription_status'] ?? '').toString(),
+            applied: data['applied'] == true,
+          );
+        }
+
+        return PaymentVerifyResult.failed();
+      }
+
+      if (res.statusCode == 403) {
+        final coded = _codedDetail(res.body);
+
+        if (coded['code'] == 'email_verification_required') {
+          return PaymentVerifyResult.requiresEmailVerification(
+            message: coded['message'],
+          );
+        }
+
+        return PaymentVerifyResult.notAuthenticated(
+          message: _safeDetail(
+            res.body,
+            fallback: 'That payment does not belong to your account.',
+          ),
+        );
+      }
+
+      if (res.statusCode == 503) {
+        return PaymentVerifyResult.unreachable(
+          message: _safeDetail(
+            res.body,
+            fallback:
+                'Payment check is temporarily unavailable. '
+                    'Your payment is safe - try again in a moment.',
+          ),
+        );
+      }
+
+      AppLog.w('OnlineService', 'Reconcile failed: ${res.statusCode}');
+
+      return PaymentVerifyResult.failed(
+        message: _safeDetail(res.body),
+      );
+    } catch (e) {
+      AppLog.w('OnlineService', 'Reconcile error: $e');
       return PaymentVerifyResult.unreachable();
     }
   }

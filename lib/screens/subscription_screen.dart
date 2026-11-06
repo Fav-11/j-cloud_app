@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/api_service.dart';
+import '../services/cloud/google_drive_service.dart';
 import '../services/online_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
@@ -51,6 +52,24 @@ class _SubscriptionScreenState
   bool _isTrial = ApiService.subscriptionIsTrial;
   int? _trialDaysRemaining = ApiService.subscriptionTrialDaysRemaining;
   String? _trialExpiresAt = ApiService.subscriptionTrialExpiresAt;
+
+  // Backend marker (migration 0011). Only an eligible account sees the
+  // trial offer; the backend re-checks everything on activation.
+  bool _trialEligible = ApiService.subscriptionTrialEligible;
+  bool _isActivatingTrial = false;
+
+  // Shared with the Settings tile's proof of email ownership.
+  bool _isVerifyingEmail = false;
+
+  // Set when a confirmed payment was preserved because the account was
+  // unverified. The card then offers verification + reconciliation
+  // instead of pretending the payment failed.
+  bool _pendingPaymentNeedsVerification = false;
+
+  /// From /auth/me. Null when the profile has not loaded, in which case
+  /// the backend remains the only authority.
+  bool get _emailVerified =>
+      _userProfile?['user']?['email_verified'] == true;
 
   // F8 / D26. Prices and limits come from the online service. Null
   // while loading or after a failure; the buy buttons stay disabled
@@ -184,6 +203,27 @@ class _SubscriptionScreenState
       return;
     }
 
+    // A CONFIRMED payment withheld only because the email is
+    // unverified. Keep the reference (the payment is preserved by the
+    // backend), keep the plan as-is, and switch the pending card to
+    // the verification + apply action. Nothing failed and nothing is
+    // lost.
+    if (result.emailVerificationRequired) {
+      final wasResuming = _isResumingVerification;
+
+      setState(() {
+        _isVerifyingPayment = false;
+        _isResumingVerification = false;
+        _pendingPaymentNeedsVerification = true;
+      });
+
+      if (!wasResuming) {
+        AppSnackBar.error(ScaffoldMessenger.of(context), result.message);
+      }
+
+      return;
+    }
+
     // Not confirmed. Keep the reference so the user can retry.
     //
     // D25: read the flag BEFORE clearing it. It used to be cleared
@@ -265,12 +305,16 @@ class _SubscriptionScreenState
       _isTrial = ApiService.subscriptionIsTrial;
       _trialDaysRemaining = ApiService.subscriptionTrialDaysRemaining;
       _trialExpiresAt = ApiService.subscriptionTrialExpiresAt;
+      _trialEligible = ApiService.subscriptionTrialEligible;
       _isLoading = false;
     });
       AppLog.d('Subscription', '_loadData completed');
   }
 
-  Future<void> _startPayment(String plan) async {
+  Future<void> _startPayment(
+    String plan, {
+    bool afterVerification = false,
+  }) async {
     if (_isPaymentLoading) {
       return;
     }
@@ -333,12 +377,266 @@ class _SubscriptionScreenState
         );
       }
     } else {
+      final failure = initResult.failure;
+
+      // Server-enforced: a NEW purchase needs a verified email. Offer
+      // the existing verification flow and then continue the SAME
+      // purchase. Paystack is never opened before the backend agrees.
+      if (failure?.code == 'email_verification_required') {
+        await _promptVerifyForPurchase(
+          plan,
+          afterVerification: afterVerification,
+        );
+        return;
+      }
+
       AppSnackBar.error(
         ScaffoldMessenger.of(context),
-        initResult.failure?.message ??
+        failure?.message ??
             'Payment initialization failed. Please try again.',
       );
     }
+  }
+
+  // ------------------------------------------------------------
+  // EMAIL VERIFICATION (shared by trial, purchase and pending pay)
+  // ------------------------------------------------------------
+  //
+  // Uses the SAME proof the Settings tile uses: a fresh Google
+  // sign-in whose ID token is sent once to the backend. Nothing is
+  // stored locally, and verification never grants access by itself.
+
+  Future<bool> _verifyEmailFlow() async {
+    if (_isVerifyingEmail) {
+      return false;
+    }
+
+    final messenger = ScaffoldMessenger.of(context);
+
+    setState(() => _isVerifyingEmail = true);
+
+    var ok = false;
+    String message;
+
+    try {
+      final google = await GoogleDriveService.instance.signInIdToken();
+      final result = await ApiService.verifyEmailResult(google.idToken);
+      ok = result.isSuccess;
+      message = ok
+          ? 'Email verified.'
+          : (result.failure?.message ??
+              'Could not verify the email. Try again.');
+    } on GoogleDriveException catch (e) {
+      message =
+          e.cancelled ? 'Cancelled. Your email was not verified.' : e.message;
+    }
+
+    if (!mounted) {
+      return false;
+    }
+
+    setState(() => _isVerifyingEmail = false);
+
+    if (!ok) {
+      AppSnackBar.error(messenger, message);
+      return false;
+    }
+
+    AppSnackBar.success(messenger, message);
+
+    // Reload from the backend, never from a local guess: /auth/me,
+    // subscription status and trial eligibility all come back fresh.
+    await OnlineService.fetchProfileResult();
+    await ApiService.fetchSubscriptionStatusResult();
+    await _loadData();
+
+    return true;
+  }
+
+  Future<void> _promptVerifyForPurchase(
+    String plan, {
+    bool afterVerification = false,
+  }) async {
+    // The user just verified and the backend still refused: show the
+    // reason instead of asking for the same proof in a loop.
+    if (afterVerification) {
+      AppSnackBar.error(
+        ScaffoldMessenger.of(context),
+        'Your email is verified, but the purchase could not be started. '
+        'Please try again.',
+      );
+      return;
+    }
+
+    final planName = plan == 'basic' ? 'Basic' : 'Premium';
+
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Verify your email'),
+        content: Text(
+          'Verify your email address before purchasing the $planName '
+          'plan. Your payment is protected and nothing is charged '
+          'until verification is complete.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Not now'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Verify email'),
+          ),
+        ],
+      ),
+    );
+
+    if (proceed != true || !mounted) {
+      return;
+    }
+
+    final verified = await _verifyEmailFlow();
+
+    if (!verified || !mounted) {
+      return;
+    }
+
+    // Continue the purchase the user originally intended.
+    await _startPayment(plan, afterVerification: true);
+  }
+
+  Future<void> _verifyEmailForPendingPayment() async {
+    final reference = _pendingPaymentReference;
+
+    if (reference == null || reference.isEmpty) {
+      return;
+    }
+
+    final verified = await _verifyEmailFlow();
+
+    if (!verified || !mounted) {
+      return;
+    }
+
+    setState(() => _pendingPaymentNeedsVerification = false);
+
+    await _reconcilePendingPayment(reference);
+  }
+
+  /// Applies a preserved payment through the backend's idempotent
+  /// reconciliation path. The backend re-checks Paystack, requires the
+  /// CURRENT verification state, and applies at most once; this method
+  /// only mirrors its answer.
+  Future<void> _reconcilePendingPayment(String reference) async {
+    if (_isVerifyingPayment) {
+      return;
+    }
+
+    setState(() => _isVerifyingPayment = true);
+
+    final result = await OnlineService.reconcilePayment(reference);
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() => _isVerifyingPayment = false);
+
+    if (result.verified) {
+      await _loadData();
+
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _pendingPaymentReference = null;
+        _pendingPaymentNeedsVerification = false;
+        _paymentJustConfirmed = true;
+      });
+
+      await ApiService.clearPendingPaymentReference();
+
+      if (!mounted) {
+        return;
+      }
+
+      AppSnackBar.success(ScaffoldMessenger.of(context), result.message);
+
+      return;
+    }
+
+    if (result.emailVerificationRequired) {
+      setState(() => _pendingPaymentNeedsVerification = true);
+    }
+
+    AppSnackBar.error(ScaffoldMessenger.of(context), result.message);
+  }
+
+  Future<void> _activateTrial({bool afterVerification = false}) async {
+    if (_isActivatingTrial || _isVerifyingEmail) {
+      return;
+    }
+
+    setState(() => _isActivatingTrial = true);
+
+    final result = await OnlineService.activateTrial();
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() => _isActivatingTrial = false);
+
+    if (result.isSuccess) {
+      final days = result.data?['trial_days_remaining'];
+      final message = days is int && days > 0
+          ? 'Your 7-day Premium trial is active. $days days remaining.'
+          : 'Your 7-day Premium trial is active.';
+
+      await _loadData();
+
+      if (!mounted) {
+        return;
+      }
+
+      AppSnackBar.success(ScaffoldMessenger.of(context), message);
+
+      return;
+    }
+
+    final failure = result.failure;
+
+    // The backend is the authority on eligibility. If it says the email
+    // is unverified, prove ownership and retry ONCE; any other refusal
+    // (already used, active paid Premium) is shown as the real answer.
+    if (failure?.code == 'email_verification_required' &&
+        !afterVerification) {
+      AppSnackBar.error(
+        ScaffoldMessenger.of(context),
+        failure!.message,
+      );
+
+      final verified = await _verifyEmailFlow();
+
+      if (!verified || !mounted) {
+        return;
+      }
+
+      await _activateTrial(afterVerification: true);
+
+      return;
+    }
+
+    AppSnackBar.error(
+      ScaffoldMessenger.of(context),
+      failure?.message ??
+          'Could not activate the free trial. Please try again.',
+    );
+
+    // Reflect the backend's decision (already used, paid Premium, ...).
+    await _loadData();
   }
 
   Widget _buildPlanBadge(
@@ -776,6 +1074,102 @@ class _SubscriptionScreenState
     return '${local.day} ${months[local.month - 1]} ${local.year}';
   }
 
+  /// Offer shown to an eligible account that has not started its trial.
+  /// Unverified accounts get the verification action first; verified
+  /// accounts start the trial directly. Both paths ask the backend.
+  Widget _buildTrialOfferCard() {
+    final busy = _isActivatingTrial || _isVerifyingEmail;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.xl),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        border: Border.all(color: AppColors.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'FREE TRIAL',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              _buildPlanBadge('Available', false),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            _emailVerified
+                ? 'Start your 7-day Premium trial. '
+                    'Every Premium feature is included.'
+                : 'Verify your email to activate your 7-day Premium trial.',
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _emailVerified
+                ? 'One trial per account. No payment is required.'
+                : 'Verifying proves you own this account\'s email. It does '
+                    'not start the trial by itself, and no payment is '
+                    'required.',
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 13,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          PressableScale(
+            child: SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.accent,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                ),
+                onPressed: busy ? null : () => _activateTrial(),
+                child: busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.black,
+                        ),
+                      )
+                    : Text(
+                        _emailVerified
+                            ? 'Activate 7-day trial'
+                            : 'Verify email to activate trial',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTrialCard() {
     final days = _trialDaysRemaining;
     final ends = _formatTrialEnd(_trialExpiresAt);
@@ -941,19 +1335,25 @@ class _SubscriptionScreenState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Payment pending confirmation',
-                style: TextStyle(
+              Text(
+                _emailVerified
+                    ? 'Payment pending confirmation'
+                    : 'Payment received — email verification needed',
+                style: const TextStyle(
                   color: AppColors.textPrimary,
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
-                'If you have just paid, check the status below. '
-                'Your plan activates as soon as the payment is confirmed.',
-                style: TextStyle(
+              Text(
+                _emailVerified
+                    ? 'If you have just paid, check the status below. '
+                        'Your plan activates as soon as the payment is confirmed.'
+                    : 'Your payment was received, but it cannot be applied '
+                        'until your email is verified. Verify your email to '
+                        'apply it — you will not be charged again.',
+                style: const TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 12,
                   height: 1.4,
@@ -972,10 +1372,16 @@ class _SubscriptionScreenState
                         borderRadius: BorderRadius.circular(AppRadius.md),
                       ),
                     ),
-                    onPressed: _isVerifyingPayment
+                    onPressed: (_isVerifyingPayment || _isVerifyingEmail)
                         ? null
-                        : _verifyPendingPayment,
-                    child: _isVerifyingPayment
+                        : !_emailVerified
+                            ? _verifyEmailForPendingPayment
+                            : _pendingPaymentNeedsVerification
+                                ? () => _reconcilePendingPayment(
+                                      _pendingPaymentReference!,
+                                    )
+                                : _verifyPendingPayment,
+                    child: (_isVerifyingPayment || _isVerifyingEmail)
                         ? const SizedBox(
                             width: 18,
                             height: 18,
@@ -984,9 +1390,13 @@ class _SubscriptionScreenState
                               color: Colors.black,
                             ),
                           )
-                        : const Text(
-                            'Check payment status',
-                            style: TextStyle(
+                        : Text(
+                            !_emailVerified
+                                ? 'Verify email to apply payment'
+                                : _pendingPaymentNeedsVerification
+                                    ? 'Apply payment'
+                                    : 'Check payment status',
+                            style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 14,
                             ),
@@ -1207,6 +1617,13 @@ class _SubscriptionScreenState
     // state, not a paid plan.
     final isTrial = _isTrial;
 
+    // A paid Premium account never sees the trial offer; the backend
+    // would refuse activation anyway. An eligible account keeps seeing
+    // it until the trial is used (the marker is cleared then).
+    final isPaidPremium = isPremium && !isTrial;
+    final showTrialOffer =
+        _trialEligible && !isTrial && !isPaidPremium;
+
     return Scaffold(
       backgroundColor: AppColors.background,
 
@@ -1352,6 +1769,15 @@ class _SubscriptionScreenState
                     const SizedBox(
                       height: AppSpacing.lg,
                     ),
+
+                    // TRIAL OFFER — eligible but not activated yet.
+                    if (showTrialOffer) ...[
+                      _buildTrialOfferCard(),
+
+                      const SizedBox(
+                        height: AppSpacing.lg,
+                      ),
+                    ],
 
                     // PENDING PAYMENT — only when a reference waits
                     if (_pendingPaymentReference != null) ...[
