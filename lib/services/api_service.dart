@@ -246,9 +246,17 @@ class ApiService {
   static String? _subscriptionTrialExpiresAt;
   static int? _subscriptionTrialDaysRemaining;
 
+  // Backend-controlled marker (migration 0011). TRUE only for accounts
+  // created after the rollout that have not activated a trial yet. The
+  // app reads it to show the trial offer; the backend re-checks it on
+  // activation, so this value can never grant a trial by itself.
+  static bool _subscriptionTrialEligible = false;
+
   static String get subscriptionPlan => _subscriptionPlan;
   static String get subscriptionStatus => _subscriptionStatus;
   static bool get subscriptionIsTrial => _subscriptionIsTrial;
+  static bool get subscriptionTrialEligible =>
+      _subscriptionTrialEligible;
   static String? get subscriptionTrialExpiresAt =>
       _subscriptionTrialExpiresAt;
   static int? get subscriptionTrialDaysRemaining =>
@@ -435,6 +443,9 @@ class ApiService {
     _subscriptionTrialDaysRemaining = prefs.getInt(
       'subscription_trial_days_remaining',
     );
+
+    _subscriptionTrialEligible =
+        prefs.getBool('subscription_trial_eligible') ?? false;
 
     // Load saved addresses using the same keys
     // that the app uses when saving them.
@@ -1429,6 +1440,7 @@ class ApiService {
     _subscriptionIsTrial = false;
     _subscriptionTrialExpiresAt = null;
     _subscriptionTrialDaysRemaining = null;
+    _subscriptionTrialEligible = false;
 
     _remoteAddress = null;
     _connectionMode = 'offline';
@@ -2338,6 +2350,8 @@ class ApiService {
 
         _subscriptionIsTrial = data['is_trial'] == true;
 
+        _subscriptionTrialEligible = data['trial_eligible'] == true;
+
         final trialExpiresAt = data['trial_expires_at']?.toString();
         _subscriptionTrialExpiresAt =
             (trialExpiresAt == null || trialExpiresAt.isEmpty)
@@ -2383,6 +2397,11 @@ class ApiService {
             _subscriptionTrialDaysRemaining!,
           );
         }
+
+        await prefs.setBool(
+          'subscription_trial_eligible',
+          _subscriptionTrialEligible,
+        );
 
         _setOnlineCheck('ok');
 
@@ -3720,13 +3739,58 @@ class ApiService {
     }
   }
 
+  /// D56: how long a successful background wake-info refresh keeps
+  /// the saved details considered fresh. The laptop's wake details
+  /// (active NIC's MAC and broadcast address) only change when the
+  /// laptop switches Wi-Fi/Ethernet or moves to another network, so
+  /// refreshing them every 10 seconds - once per system-info poll -
+  /// only burned requests.
+  static const Duration _wakeInfoRefreshInterval = Duration(minutes: 5);
+
+  static DateTime? _wakeInfoRefreshedAt;
+
+  static String? _wakeInfoRefreshedBase;
+
+  static Future<void>? _wakeInfoRefreshFuture;
+
   /// Refreshes the saved wake details in the background. Errors are
   /// ignored: the previously saved details stay.
+  ///
+  /// Throttled: the first call (or one after a longer gap, or after
+  /// the laptop address changed) fetches /system/power; calls inside
+  /// the throttle window return without any request. Refreshes are
+  /// also collapsed, so overlapping callers share one fetch.
   static Future<void> refreshSavedWakeInfo() async {
+    // Nothing to fetch while resolution says the phone is offline;
+    // whatever wake info is saved keeps being used.
+    if (!isConnected) return;
+
+    final refreshedAt = _wakeInfoRefreshedAt;
+    final refreshedBase = _wakeInfoRefreshedBase;
+
+    final isFresh = refreshedAt != null &&
+        // A different base URL means a different laptop or a different
+        // path to it (LAN <-> tunnel); its wake details are unknown.
+        refreshedBase == _baseUrl &&
+        DateTime.now().difference(refreshedAt) < _wakeInfoRefreshInterval;
+
+    if (isFresh) return;
+
+    return _wakeInfoRefreshFuture ??= _refreshSavedWakeInfoNow();
+  }
+
+  static Future<void> _refreshSavedWakeInfoNow() async {
     try {
-      await fetchPowerSettingsResult();
+      final result = await fetchPowerSettingsResult();
+
+      if (result.isSuccess) {
+        _wakeInfoRefreshedAt = DateTime.now();
+        _wakeInfoRefreshedBase = _baseUrl;
+      }
     } catch (_) {
       // Keep what was saved.
+    } finally {
+      _wakeInfoRefreshFuture = null;
     }
   }
 

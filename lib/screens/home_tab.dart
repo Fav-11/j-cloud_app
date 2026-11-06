@@ -26,10 +26,26 @@ class HomeTab extends StatefulWidget {
   State<HomeTab> createState() => _HomeTabState();
 }
 
-class _HomeTabState extends State<HomeTab> {
+class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
+  /// How often the system information card refreshes in the background.
+  static const Duration _systemInfoRefreshInterval = Duration(seconds: 45);
+
   late Future<Map<String, double>?> _storageFuture;
   late Future<List<AppFile>> _recentFilesFuture;
-  late Future<ApiResult<Map<String, dynamic>>> _sysInfoFuture;
+
+  // S1: system info is held as VALUES, not a rotating Future. The old
+  // code reassigned _sysInfoFuture every 10 seconds, which reset all
+  // four FutureBuilders watching it back to ConnectionState.waiting -
+  // the dashboard visibly disappeared into skeletons on every tick.
+  // The last payload now stays on screen and each background refresh
+  // swaps the notifier's value in place; only the widgets that show
+  // CPU/RAM actually rebuild.
+  final ValueNotifier<ApiResult<Map<String, dynamic>>?> _sysInfo =
+      ValueNotifier<ApiResult<Map<String, dynamic>>?>(null);
+
+  bool _sysInfoFetchInFlight = false;
+  DateTime _lastSysInfoFetch = DateTime.fromMillisecondsSinceEpoch(0);
+
   Timer? _systemInfoTimer;
   Timer? _connectionTypeTimer;
   String _connectionType = 'UNKNOWN';
@@ -38,6 +54,8 @@ class _HomeTabState extends State<HomeTab> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+
     _refreshData();
     _updateConnectionType();
 
@@ -45,12 +63,11 @@ class _HomeTabState extends State<HomeTab> {
     // leaving the offline placeholders on screen until a manual action.
     ApiService.connectionRestored.addListener(_onConnectionRestored);
 
-    // Periodic system info refresh (every 10 seconds) when connected
-    _systemInfoTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+    // Periodic system info refresh when connected. The previous data
+    // stays on screen during each refresh.
+    _systemInfoTimer = Timer.periodic(_systemInfoRefreshInterval, (_) {
       if (mounted && !ApiService.isOffline) {
-        setState(() {
-          _sysInfoFuture = ApiService.fetchSystemInfoResult();
-        });
+        _fetchSystemInfo();
       }
     });
 
@@ -64,11 +81,62 @@ class _HomeTabState extends State<HomeTab> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _systemInfoTimer?.cancel();
     _connectionTypeTimer?.cancel();
     ApiService.connectionRestored.removeListener(_onConnectionRestored);
+    _sysInfo.dispose();
 
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Coming back to the foreground is when the on-screen CPU/RAM
+    // figures are most stale, so refresh immediately.
+    if (state == AppLifecycleState.resumed &&
+        mounted &&
+        !ApiService.isOffline) {
+      _fetchSystemInfo(force: false);
+    }
+  }
+
+  /// Fetches system info and publishes the result through the
+  /// notifier. Never flips the UI back to a loading state: the last
+  /// good payload stays visible while a refresh runs, and a failed
+  /// background refresh keeps it too (only a failed FIRST load shows
+  /// the error card).
+  Future<void> _fetchSystemInfo({bool force = true}) async {
+    if (!mounted || _sysInfoFetchInFlight) return;
+
+    // Throttle overlapping callers (resume + timer + connection
+    // restored can land in the same second).
+    if (!force &&
+        DateTime.now().difference(_lastSysInfoFetch) <
+            _systemInfoRefreshInterval) {
+      return;
+    }
+
+    _sysInfoFetchInFlight = true;
+    _lastSysInfoFetch = DateTime.now();
+
+    final result = await ApiService.fetchSystemInfoResult();
+
+    _sysInfoFetchInFlight = false;
+
+    if (!mounted) return;
+
+    final hasPayload = result.isSuccess || _sysInfo.value == null;
+
+    if (hasPayload) {
+      _sysInfo.value = result;
+    }
+
+    // F6: while the laptop answers, keep the saved wake details
+    // current, so Wake laptop works once it is asleep.
+    if (result.isSuccess) {
+      ApiService.refreshSavedWakeInfo();
+    }
   }
 
   Future<void> _updateConnectionType() async {
@@ -88,6 +156,7 @@ class _HomeTabState extends State<HomeTab> {
   void _onConnectionRestored() {
     if (ApiService.connectionRestored.value && mounted) {
       _refreshData();
+      _fetchSystemInfo();
     }
   }
 
@@ -102,14 +171,15 @@ class _HomeTabState extends State<HomeTab> {
       setState(() {
         _storageFuture = Future<Map<String, double>?>.value();
         _recentFilesFuture = Future<List<AppFile>>.value(const <AppFile>[]);
-        _sysInfoFuture = Future<ApiResult<Map<String, dynamic>>>.value(
-          ApiResult<Map<String, dynamic>>.error(
-            FailureKind.unreachable,
-            defaultMessageFor(FailureKind.unreachable, scope: ApiScope.laptop),
-            scope: ApiScope.laptop,
-          ),
-        );
       });
+
+      // System info goes straight to its offline state without a
+      // network round-trip.
+      _sysInfo.value = ApiResult<Map<String, dynamic>>.error(
+        FailureKind.unreachable,
+        defaultMessageFor(FailureKind.unreachable, scope: ApiScope.laptop),
+        scope: ApiScope.laptop,
+      );
 
       return;
     }
@@ -118,14 +188,11 @@ class _HomeTabState extends State<HomeTab> {
       _storageFuture = ApiService.fetchStorage();
       // D14 / F2: newest files across all allowed folders.
       _recentFilesFuture = ApiService.fetchRecentFiles();
-      _sysInfoFuture = ApiService.fetchSystemInfoResult();
     });
 
-    // F6: while the laptop answers, keep the saved wake details
-    // current, so Wake laptop works once it is asleep.
-    _sysInfoFuture.then((result) {
-      if (result.isSuccess) ApiService.refreshSavedWakeInfo();
-    });
+    // System info is published through the notifier, outside setState:
+    // updating it rebuilds only the widgets that watch it.
+    _fetchSystemInfo();
   }
 
   // ------------------------------------------------------------
@@ -204,15 +271,8 @@ class _HomeTabState extends State<HomeTab> {
   /// laptop answered but refused. While the future was still pending
   /// this returned false, so the dashboard flashed OFFLINE on every
   /// open before settling. Now pending is its own state.
-  ServerStatus _statusFor(
-    AsyncSnapshot<ApiResult<Map<String, dynamic>>> snapshot,
-  ) {
-    if (snapshot.connectionState == ConnectionState.waiting) {
-      return ServerStatus.checking;
-    }
-
-    final result = snapshot.data;
-
+  ServerStatus _statusFor(ApiResult<Map<String, dynamic>>? result) {
+    // No answer yet: the first probe is still running.
     if (result == null) return ServerStatus.checking;
 
     if (result.isSuccess) return ServerStatus.online;
@@ -463,12 +523,12 @@ class _HomeTabState extends State<HomeTab> {
                         ),
                       ),
                     ),
-                    FutureBuilder<ApiResult<Map<String, dynamic>>>(
-                      future: _sysInfoFuture,
-                      builder: (context, snapshot) {
+                    ValueListenableBuilder<ApiResult<Map<String, dynamic>>?>(
+                      valueListenable: _sysInfo,
+                      builder: (context, result, _) {
                         return _buildConnectionPill(
                           compact: true,
-                          status: _statusFor(snapshot),
+                          status: _statusFor(result),
                         );
                       },
                     ),
@@ -481,10 +541,10 @@ class _HomeTabState extends State<HomeTab> {
                 // GREETING
                 // =========================================================
 
-                FutureBuilder<ApiResult<Map<String, dynamic>>>(
-                  future: _sysInfoFuture,
-                  builder: (context, snapshot) {
-                    final info = snapshot.data?.data;
+                ValueListenableBuilder<ApiResult<Map<String, dynamic>>?>(
+                  valueListenable: _sysInfo,
+                  builder: (context, result, _) {
+                    final info = result?.data;
 
                     final username =
                         info?['username']?.toString().toUpperCase() ?? 'USER';
@@ -513,14 +573,14 @@ class _HomeTabState extends State<HomeTab> {
                 // CONNECTION CARD
                 // =========================================================
 
-                FutureBuilder<ApiResult<Map<String, dynamic>>>(
-                  future: _sysInfoFuture,
-                  builder: (context, snapshot) {
+                ValueListenableBuilder<ApiResult<Map<String, dynamic>>?>(
+                  valueListenable: _sysInfo,
+                  builder: (context, result, _) {
                     // "Connected Laptop" as a fallback name asserted a
                     // connection that may not exist. Stay neutral until
                     // the laptop actually names itself.
                     final laptopName =
-                        snapshot.data?.data?['laptop_name']?.toString() ??
+                        result?.data?['laptop_name']?.toString() ??
                             'Your laptop';
                     return _DashboardCard(
                       child: Row(
@@ -555,7 +615,7 @@ class _HomeTabState extends State<HomeTab> {
                                 ),
                                 const SizedBox(height: 5),
                                 _buildConnectionTypeRow(),
-                                if (_statusFor(snapshot) ==
+                                if (_statusFor(result) ==
                                     ServerStatus.unreachable)
                                   _buildWakeButton(),
                               ],
@@ -620,21 +680,18 @@ class _HomeTabState extends State<HomeTab> {
 
                 const SizedBox(height: 10),
 
-                FutureBuilder<ApiResult<Map<String, dynamic>>>(
-                  future: _sysInfoFuture,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.waiting) {
+                ValueListenableBuilder<ApiResult<Map<String, dynamic>>?>(
+                  valueListenable: _sysInfo,
+                  builder: (context, result, _) {
+                    // No payload yet: the first load is still running.
+                    // Background refreshes never land here, because a
+                    // failed refresh keeps the previous value.
+                    if (result == null) {
                       return const ContainerSkeleton(
                         height: 300,
                       );
                     }
 
-                    if (!snapshot.hasData || snapshot.data == null) {
-                      return _SystemInfoErrorCard();
-                    }
-
-                    final result = snapshot.data!;
-                    
                     if (result.isFailure) {
                       return _SystemInfoErrorCard(
                         message: result.failure?.message,
@@ -644,7 +701,6 @@ class _HomeTabState extends State<HomeTab> {
                     final data = result.data!;
                     final cpu = data['cpu'] as Map<String, dynamic>? ?? {};
                     final ram = data['ram'] as Map<String, dynamic>? ?? {};
-                    final disk = data['disk'] as List<dynamic>? ?? [];
                     final windows = data['windows'] as Map<String, dynamic>? ?? {};
 
                     return Column(
@@ -708,27 +764,6 @@ class _HomeTabState extends State<HomeTab> {
                             ),
                           ],
                         ),
-
-                        const SizedBox(height: 12),
-
-                        // Disk Card(s)
-                        if (disk.isNotEmpty) ...[
-                          _SystemInfoCard(
-                            icon: LucideIcons.database,
-                            title: 'Storage',
-                            children: [
-                              for (final d in disk)
-                                _DiskInfoRow(
-                                  label: (d['mountpoint'] ?? d['device'] ?? 'Drive').toString(),
-                                  total: _formatBytes(d['total_bytes'] ?? 0),
-                                  used: _formatBytes(d['used_bytes'] ?? 0),
-                                  free: _formatBytes(d['free_bytes'] ?? 0),
-                                  usagePercent: (d['usage_percent'] ?? 0).toDouble(),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                        ],
 
                         // Windows Info Card
                         _SystemInfoCard(
@@ -1421,72 +1456,6 @@ class _SystemInfoRow extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-// =============================================================
-// DISK INFO ROW
-// =============================================================
-
-class _DiskInfoRow extends StatelessWidget {
-  final String label;
-  final String total;
-  final String used;
-  final String free;
-  final double usagePercent;
-
-  const _DiskInfoRow({
-    required this.label,
-    required this.total,
-    required this.used,
-    required this.free,
-    required this.usagePercent,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              flex: 2,
-              child: Text(
-                label,
-                style: const TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            Expanded(
-              flex: 3,
-              child: Text(
-                '$used / $total',
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-                textAlign: TextAlign.end,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        LinearProgressIndicator(
-          value: (usagePercent / 100).clamp(0.0, 1.0),
-          backgroundColor: AppColors.background,
-          valueColor: AlwaysStoppedAnimation<Color>(
-            usagePercent > 90 ? Colors.redAccent : AppColors.accent,
-          ),
-          minHeight: 6,
-        ),
-        const SizedBox(height: 8),
-      ],
     );
   }
 }

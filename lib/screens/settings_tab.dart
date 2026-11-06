@@ -332,14 +332,17 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Widget _buildEmailVerificationTile(bool isVerified) {
-    return Container(
-      margin: const EdgeInsets.only(top: AppSpacing.md),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.md),
+      child: Material(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: AppColors.divider),
-      ),
-      child: ListTile(
+        clipBehavior: Clip.hardEdge,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          side: BorderSide(color: AppColors.divider),
+        ),
+        child: ListTile(
         leading: Icon(
           isVerified ? LucideIcons.badgeCheck : LucideIcons.mailCheck,
           color: isVerified ? AppColors.success : AppColors.accent,
@@ -371,18 +374,22 @@ class _SettingsTabState extends State<SettingsTab> {
                   ),
         onTap: isVerified || _isVerifyingEmail ? null : _verifyEmail,
       ),
-    );
+    ),
+  );
   }
 
   Widget _buildSetPasswordTile() {
-    return Container(
-      margin: const EdgeInsets.only(top: AppSpacing.md),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.md),
+      child: Material(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: AppColors.divider),
-      ),
-      child: ListTile(
+        clipBehavior: Clip.hardEdge,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          side: BorderSide(color: AppColors.divider),
+        ),
+        child: ListTile(
         leading: const Icon(LucideIcons.keyRound, color: AppColors.accent),
         title: const Text(
           'Set a password',
@@ -405,7 +412,8 @@ class _SettingsTabState extends State<SettingsTab> {
             : const Icon(LucideIcons.chevronRight, color: AppColors.textSecondary),
         onTap: _isSettingPassword ? null : _setPassword,
       ),
-    );
+    ),
+  );
   }
 
   /// Reads the plan name out of the subscription payload.
@@ -733,8 +741,10 @@ class _SettingsTabState extends State<SettingsTab> {
                       const SizedBox(height: AppSpacing.md),
                       const Divider(color: AppColors.divider),
                       const SizedBox(height: AppSpacing.sm),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      Wrap(
+                        spacing: AppSpacing.sm,
+                        runSpacing: AppSpacing.sm,
+                        alignment: WrapAlignment.start,
                         children: [
                           if (user == null)
                             TextButton.icon(
@@ -817,11 +827,13 @@ class _SettingsTabState extends State<SettingsTab> {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.md),
-                Container(
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
+                Material(
+                  color: AppColors.surface,
+                  clipBehavior: Clip.hardEdge,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(AppRadius.lg),
-                    border: Border.all(color: AppColors.divider),
+                    side: BorderSide(color: AppColors.divider),
                   ),
                   child: ListTile(
                     leading: const Icon(LucideIcons.server, color: AppColors.accent),
@@ -1248,11 +1260,13 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
   }
 
   Widget _card(Widget child) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface,
+    return Material(
+      color: AppColors.surface,
+      clipBehavior: Clip.hardEdge,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: AppColors.divider),
+        side: BorderSide(color: AppColors.divider),
       ),
       child: child,
     );

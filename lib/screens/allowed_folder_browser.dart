@@ -225,14 +225,17 @@ class AllowedFolderBrowserState extends State<AllowedFolderBrowser> {
                       EntranceItem(
                         index: entry.key,
                         child: PressableScale(
-                          child: Container(
-                        margin: const EdgeInsets.only(bottom: AppSpacing.sm),
-                        decoration: BoxDecoration(
+                          child: Padding(
+                        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                        child: Material(
                           color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(AppRadius.md),
-                          border: Border.all(color: AppColors.divider),
-                        ),
-                        child: ListTile(
+                          clipBehavior: Clip.hardEdge,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(AppRadius.md),
+                            side: BorderSide(color: AppColors.divider),
+                          ),
+                          child: ListTile(
                           leading: const Icon(LucideIcons.folder, color: AppColors.accent),
                           title: Text(
                             _name(entry.value),
@@ -249,8 +252,9 @@ class AllowedFolderBrowserState extends State<AllowedFolderBrowser> {
                           trailing: const Icon(LucideIcons.chevronRight,
                               color: AppColors.accent),
                           onTap: () => _open(entry.value),
-                        ),
-                      ),  // Container
+                        ),  // ListTile
+                      ),  // Material
+                      ),  // Padding
                       ),  // PressableScale
                     ),  // EntranceItem
                 ],

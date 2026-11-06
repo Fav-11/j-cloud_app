@@ -54,6 +54,10 @@ class _PressableScaleState extends State<PressableScale> {
   static const double _slopDistance = 12.0;
 
   void _setDown(bool down) {
+    // A press can outlive the widget: rows scroll or screens navigate
+    // while the finger is still down, and the released pointer events
+    // then arrive on a disposed State. Never setState after dispose.
+    if (!mounted) return;
     if (_down != down) {
       setState(() => _down = down);
     }
@@ -83,6 +87,14 @@ class _PressableScaleState extends State<PressableScale> {
       _pressOrigin = null;
       _setDown(false);
     }
+  }
+
+  @override
+  void dispose() {
+    // Drop the press bookkeeping so a late pointer event has nothing
+    // stale to consult.
+    _pressOrigin = null;
+    super.dispose();
   }
 
   @override

@@ -921,7 +921,11 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
             color: isSelected ? AppColors.accent.withValues(alpha: 0.1) : Colors.transparent,
             child: FileListItem(
               file: item,
-              onTap: () {}, // Handled by InkWell
+              // IMPORTANT: leave this null. A no-op callback here takes
+              // part in the gesture arena and beats the outer InkWell,
+              // which is what silently broke tapping rows (details sheet
+              // and folder navigation) after long-press selection landed.
+              onTap: null,
             ),
           ),
         ),

@@ -35,12 +35,21 @@ IconData getFileIcon(AppFile file) =>
 /// identical extension logic rather than calling it.
 class FileListItem extends StatelessWidget {
   final AppFile file;
-  final VoidCallback onTap;
+
+  /// Tap handler for this row.
+  ///
+  /// Nullable on purpose: when the row is wrapped by its own InkWell
+  /// (the file browser's selectable list), a non-null no-op here WOULD
+  /// WIN the tap against the parent InkWell - Flutter's gesture arena
+  /// gives the innermost detector that declares a gesture the win - so
+  /// the parent's real handler never runs. Passing null leaves this
+  /// InkWell out of the arena and lets the wrapper own the tap.
+  final VoidCallback? onTap;
 
   const FileListItem({
     super.key,
     required this.file,
-    required this.onTap,
+    this.onTap,
   });
 
   /// Extension label shown in the subtitle. Private and used, unlike the
