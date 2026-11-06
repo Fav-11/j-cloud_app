@@ -503,13 +503,12 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                       width: 40,
                       height: 40,
                       decoration: BoxDecoration(
-                        color: AppColors.accent,
+                        color: AppColors.background,
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: const Icon(
-                        LucideIcons.cloud,
-                        color: Colors.black,
-                        size: 22,
+                      child: Image.asset(
+                        'assets/brand/jc_logo.png',
+                        height: 70,
                       ),
                     ),
                     const SizedBox(width: 10),

@@ -240,7 +240,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   index: 0,
                   child: Image.asset(
                     'assets/brand/jc_logo.png',
-                    height: 120,
+                    height: 70,
                   ),
                 ),
                 const SizedBox(height: AppSpacing.md),

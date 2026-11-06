@@ -36,17 +36,17 @@ class AppMotion {
 
   /// Micro feedback: press scale, icon settle. Short enough to stay
   /// responsive under rapid tapping.
-  static const Duration fast = Duration(milliseconds: 130);
+  static const Duration fast = Duration(milliseconds: 100);
 
   /// Entrances and small content swaps (list rows, empty states).
-  static const Duration normal = Duration(milliseconds: 240);
+  static const Duration normal = Duration(milliseconds: 200);
 
   /// Larger surfaces appearing (a details sheet settling, an options
   /// block appearing on first build).
-  static const Duration medium = Duration(milliseconds: 300);
+  static const Duration medium = Duration(milliseconds: 250);
 
   /// Longest deliberate motion in the app.
-  static const Duration slow = Duration(milliseconds: 420);
+  static const Duration slow = Duration(milliseconds: 300);
 
   // ---------------------------------------------------------------
   // CURVES
@@ -71,7 +71,7 @@ class AppMotion {
   /// `[maxStaggerDepth]` items: everything deeper enters with the
   /// same last delay, so a 2,000-file list never queues a 30 s
   /// cascade and scrolling adds no waiting.
-  static const Duration staggerStep = Duration(milliseconds: 36);
+  static const Duration staggerStep = Duration(milliseconds: 25);
   static const int maxStaggerDepth = 8;
 
   /// The entrance delay for zero-based list position [index].

@@ -41,6 +41,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import 'api_service.dart';
+import 'online_service.dart';
 
 class ConnectivityService with WidgetsBindingObserver {
   ConnectivityService._();
@@ -83,6 +84,10 @@ class ConnectivityService with WidgetsBindingObserver {
   StreamSubscription<List<ConnectivityResult>>? _networkSub;
 
   bool _started = false;
+
+  /// Counter for periodic revocation checks while connected.
+  /// Runs every ~5 minutes (verifyInterval * 7 = 45s * 7 = 315s ≈ 5 min).
+  int _verifyCycleCount = 0;
 
   /// Item 3A: interface availability is not proof of laptop reachability.
   bool phoneNetworkAvailable = true;
@@ -174,6 +179,8 @@ class ConnectivityService with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _retryAttempt = 0;
       unawaited(recheck(reason: 'app resumed'));
+      // Check for account deletion or device revocation on resume
+      unawaited(_checkRevocationOnResume());
       return;
     }
 
@@ -185,6 +192,29 @@ class ConnectivityService with WidgetsBindingObserver {
       _retryTimer = null;
       _verifyTimer?.cancel();
       _verifyTimer = null;
+    }
+  }
+
+  /// Check for account deletion or device revocation events.
+  /// Only runs if the user is currently signed in (has online token).
+  Future<void> _checkRevocationOnResume() async {
+    if (ApiService.token == null || ApiService.token!.isEmpty) {
+      return;
+    }
+
+    if (kDebugMode) {
+      debugPrint('MY CLOUD: Checking revocation on resume...');
+    }
+
+    try {
+      final revoked = await OnlineService.checkRevocation();
+      if (revoked && kDebugMode) {
+        debugPrint('MY CLOUD: Revocation detected on resume, session cleared');
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('MY CLOUD: Revocation check error: $e');
+      }
     }
   }
 
@@ -370,6 +400,12 @@ class ConnectivityService with WidgetsBindingObserver {
     try {
       if (await ApiService.quickReachabilityProbe()) {
         // Nothing moved; skip the full resolve this tick.
+        // Also run periodic revocation check every ~5 minutes.
+        _verifyCycleCount++;
+        if (_verifyCycleCount >= 7) {  // 7 * 45s = 315s ≈ 5 minutes
+          _verifyCycleCount = 0;
+          unawaited(_checkRevocationPeriodic());
+        }
         return;
       }
 
@@ -385,5 +421,28 @@ class ConnectivityService with WidgetsBindingObserver {
     }
 
     await recheck(reason: 'periodic verify (probe failed)');
+  }
+
+  /// Periodic revocation check while connected.
+  /// Runs approximately every 5 minutes.
+  Future<void> _checkRevocationPeriodic() async {
+    if (ApiService.token == null || ApiService.token!.isEmpty) {
+      return;
+    }
+
+    if (kDebugMode) {
+      debugPrint('MY CLOUD: Periodic revocation check...');
+    }
+
+    try {
+      final revoked = await OnlineService.checkRevocation();
+      if (revoked && kDebugMode) {
+        debugPrint('MY CLOUD: Revocation detected during periodic check, session cleared');
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('MY CLOUD: Periodic revocation check error: $e');
+      }
+    }
   }
 }

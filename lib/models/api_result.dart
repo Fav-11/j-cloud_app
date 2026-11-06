@@ -127,8 +127,7 @@ class ApiFailure {
   bool get isAuthProblem => kind == FailureKind.unauthorized;
 
   @override
-  String toString() =>
-      'ApiFailure(${kind.name}, scope: ${scope.name}, '
+  String toString() => 'ApiFailure(${kind.name}, scope: ${scope.name}, '
       'status: $statusCode, code: $code, message: $message)';
 }
 
@@ -138,7 +137,7 @@ class ApiFailure {
 /// [isSuccess] / [data] / [failure], or with [fold] when both branches
 /// need handling in one expression.
 class ApiResult<T> {
-  const ApiResult._({this.data, this.failure}) ;
+  const ApiResult._({this.data, this.failure});
 
   /// A successful call carrying [value].
   factory ApiResult.success(T value) => ApiResult<T>._(data: value);
@@ -253,18 +252,19 @@ const Set<String> _planLimitCodes = <String>{
 
 /// Default user-facing text for a failure kind, so no two screens
 /// invent different wording for the same condition.
-String defaultMessageFor(FailureKind kind, {ApiScope scope = ApiScope.unknown}) {
+String defaultMessageFor(FailureKind kind,
+    {ApiScope scope = ApiScope.unknown}) {
   switch (kind) {
     case FailureKind.unreachable:
       return scope == ApiScope.laptop
-          ? 'Cannot reach your laptop. Check it is on and on the same network.'
+          ? 'Cannot reach your laptop'
           : 'No connection. Check your internet and try again.';
     case FailureKind.unauthorized:
       return scope == ApiScope.laptop
           ? 'This laptop needs to be paired again.'
           : 'Your session expired. Please log in again.';
     case FailureKind.forbidden:
-      return 'This folder is not shared with My Cloud.';
+      return 'This folder is not shared with j-Cloud.';
     case FailureKind.planLimit:
       return 'Your plan does not include this.';
     case FailureKind.notFound:

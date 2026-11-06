@@ -109,8 +109,8 @@ class _JCloudMark extends StatelessWidget {
   Widget build(BuildContext context) {
     return Image.asset(
       'assets/brand/jc_logo.png',
-      width: 164,
-      height: 164,
+      width: 100,
+      height: 100,
       fit: BoxFit.contain,
       filterQuality: FilterQuality.high,
     );

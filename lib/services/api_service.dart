@@ -17,6 +17,7 @@ import '../utils/app_log.dart';
 import 'connectivity_service.dart';
 import 'laptop_trust.dart';
 import 'http_pool.dart';
+import 'online_service.dart';
 import 'relay_service.dart';
 
 /// Result of asking the laptop to reactivate itself.
@@ -1799,7 +1800,14 @@ class ApiService {
       if (res.statusCode == 401 && _googleDetail(res.body)['code'] == null) {
         if (await refreshPhoneAccessToken()) {
           res = await send();
+          // Check for revocation if retry still returns 401 or 403
+          if (res.statusCode == 401 || res.statusCode == 403) {
+            await OnlineService.checkRevocationOnAuthFailure(res.statusCode);
+          }
         }
+      } else if (res.statusCode == 403) {
+        // Check for revocation on 403 without prior 401
+        await OnlineService.checkRevocationOnAuthFailure(403);
       }
 
       if (res.statusCode == 200) {
@@ -1848,7 +1856,14 @@ class ApiService {
       if (res.statusCode == 401 && _googleDetail(res.body)['code'] == null) {
         if (await refreshPhoneAccessToken()) {
           res = await send();
+          // Check for revocation if retry still returns 401 or 403
+          if (res.statusCode == 401 || res.statusCode == 403) {
+            await OnlineService.checkRevocationOnAuthFailure(res.statusCode);
+          }
         }
+      } else if (res.statusCode == 403) {
+        // Check for revocation on 403 without prior 401
+        await OnlineService.checkRevocationOnAuthFailure(403);
       }
 
       if (res.statusCode == 200) {
@@ -2215,6 +2230,14 @@ class ApiService {
         ).timeout(
           const Duration(seconds: 10),
         );
+
+        // Check for revocation if retry still returns 401 or 403
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          await OnlineService.checkRevocationOnAuthFailure(response.statusCode);
+        }
+      } else if (response.statusCode == 403) {
+        // Check for revocation on 403 without prior 401
+        await OnlineService.checkRevocationOnAuthFailure(403);
       }
 
       return response;
