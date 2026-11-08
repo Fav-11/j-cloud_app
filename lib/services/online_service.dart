@@ -240,7 +240,11 @@ class OnlineService {
 
   static Future<String?> getToken() async {
     try {
+      // ignore: avoid_print
+      print('DIAG getToken: before secure read');
       final secureValue = await _secureStorage.read(key: _tokenKey);
+      // ignore: avoid_print
+      print('DIAG getToken: after secure read');
 
       if (secureValue != null && secureValue.isNotEmpty) {
         return secureValue;
@@ -248,7 +252,11 @@ class OnlineService {
 
       // One-time migration: adopt a pre-existing SharedPreferences
       // token, then remove the plain-text copy.
+      // ignore: avoid_print
+      print('DIAG getToken: before prefs');
       final prefs = await SharedPreferences.getInstance();
+      // ignore: avoid_print
+      print('DIAG getToken: after prefs');
 
       final legacyValue = prefs.getString(_tokenKey);
 

@@ -176,21 +176,25 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
   Future<void> _copySelected() async {
     if (_selectedPaths.isEmpty) return;
-    final files = _loaded.where((f) => _selectedPaths.contains(f.path)).toList();
+    final files =
+        _loaded.where((f) => _selectedPaths.contains(f.path)).toList();
     _clipboard.copy(files);
     _clearSelection();
     if (mounted) {
-      AppSnackBar.show(ScaffoldMessenger.of(context), 'Copied ${files.length} item(s)');
+      AppSnackBar.show(
+          ScaffoldMessenger.of(context), 'Copied ${files.length} item(s)');
     }
   }
 
   Future<void> _cutSelected() async {
     if (_selectedPaths.isEmpty) return;
-    final files = _loaded.where((f) => _selectedPaths.contains(f.path)).toList();
+    final files =
+        _loaded.where((f) => _selectedPaths.contains(f.path)).toList();
     _clipboard.cut(files);
     _clearSelection();
     if (mounted) {
-      AppSnackBar.show(ScaffoldMessenger.of(context), 'Cut ${files.length} item(s)');
+      AppSnackBar.show(
+          ScaffoldMessenger.of(context), 'Cut ${files.length} item(s)');
     }
   }
 
@@ -223,11 +227,13 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         _clipboard.clear();
         _loadFiles(); // Refresh the file list
         if (mounted) {
-          AppSnackBar.show(ScaffoldMessenger.of(context), isCut ? 'Moved successfully' : 'Copied successfully');
+          AppSnackBar.show(ScaffoldMessenger.of(context),
+              isCut ? 'Moved successfully' : 'Copied successfully');
         }
       } else {
         if (mounted) {
-          AppSnackBar.show(ScaffoldMessenger.of(context), 'Paste failed: ${results.failure?.message ?? 'Unknown error'}');
+          AppSnackBar.show(ScaffoldMessenger.of(context),
+              'Paste failed: ${results.failure?.message ?? 'Unknown error'}');
         }
       }
     } catch (e) {
@@ -620,7 +626,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
               ),
             ),
             trailing: selected
-                ? const Icon(LucideIcons.check, color: AppColors.accent, size: 18)
+                ? const Icon(LucideIcons.check,
+                    color: AppColors.accent, size: 18)
                 : null,
             onTap: () => Navigator.of(dialogContext).pop(value),
           );
@@ -641,7 +648,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                   elevation: 12,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(AppRadius.lg),
-                    side: const BorderSide(color: AppColors.accent),
+                    side: const BorderSide(color: AppColors.textTertiary),
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: SingleChildScrollView(
@@ -649,34 +656,31 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Padding(
-                          padding: EdgeInsets.all(AppSpacing.md),
-                          child: Text(
-                            'File options',
-                            style: TextStyle(
-                              color: AppColors.accent,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
                         option(_BrowserOption.name, LucideIcons.fileText,
-                            'Sort by name', selected: _sort == _FileSort.name),
+                            'Sort by name',
+                            selected: _sort == _FileSort.name),
                         option(_BrowserOption.modified, LucideIcons.calendar,
                             'Sort by date modified',
                             selected: _sort == _FileSort.modified),
                         option(_BrowserOption.size, LucideIcons.hardDrive,
-                            'Sort by size', selected: _sort == _FileSort.size),
+                            'Sort by size',
+                            selected: _sort == _FileSort.size),
                         const Divider(height: 1, color: AppColors.divider),
                         option(
                           _BrowserOption.direction,
-                          _sortAscending ? LucideIcons.arrowDown : LucideIcons.arrowUp,
-                          _sortAscending ? 'Switch to descending' : 'Switch to ascending',
+                          _sortAscending
+                              ? LucideIcons.arrowDown
+                              : LucideIcons.arrowUp,
+                          _sortAscending
+                              ? 'Switch to descending'
+                              : 'Switch to ascending',
                         ),
                         option(
                           _BrowserOption.view,
                           _gridView ? LucideIcons.list : LucideIcons.layoutGrid,
-                          _gridView ? 'Switch to list view' : 'Switch to grid view',
+                          _gridView
+                              ? 'Switch to list view'
+                              : 'Switch to grid view',
                         ),
                       ],
                     ),
@@ -737,7 +741,10 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   Widget _buildControlsBar() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
-        AppSpacing.xl, 0, AppSpacing.xl, AppSpacing.md,
+        AppSpacing.xl,
+        0,
+        AppSpacing.xl,
+        AppSpacing.md,
       ),
       child: TextField(
         controller: _searchController,
@@ -759,7 +766,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
           filled: true,
           fillColor: AppColors.surface,
           prefixIcon: const Icon(
-            LucideIcons.search, color: AppColors.accent, size: 20,
+            LucideIcons.search,
+            color: AppColors.accent,
+            size: 20,
           ),
           suffixIcon: Row(
             mainAxisSize: MainAxisSize.min,
@@ -782,7 +791,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
               ),
             ],
           ),
-          contentPadding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+          contentPadding:
+              const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(AppRadius.md),
             borderSide: const BorderSide(color: AppColors.divider),
@@ -803,7 +813,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   /// One grid cell. Mirrors FileListItem's visual language.
   Widget _buildGridCell(AppFile item) {
     final isSelected = _selectionMode && _selectedPaths.contains(item.path);
-    
+
     return Stack(
       children: [
         InkWell(
@@ -824,7 +834,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
           child: Container(
             padding: const EdgeInsets.all(AppSpacing.sm),
             decoration: BoxDecoration(
-              color: isSelected ? AppColors.accent.withValues(alpha: 0.15) : AppColors.surface,
+              color: isSelected
+                  ? AppColors.accent.withValues(alpha: 0.15)
+                  : AppColors.surface,
               borderRadius: BorderRadius.circular(AppRadius.md),
               border: Border.all(
                 color: isSelected ? AppColors.accent : AppColors.divider,
@@ -840,7 +852,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                       getFileIcon(item),
                       color: isSelected
                           ? AppColors.accent
-                          : fileTypeStyle(item.name, isFolder: item.isFolder).color,
+                          : fileTypeStyle(item.name, isFolder: item.isFolder)
+                              .color,
                       size: 34,
                     ),
                   ),
@@ -918,7 +931,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
           },
           borderRadius: BorderRadius.circular(AppRadius.md),
           child: Container(
-            color: isSelected ? AppColors.accent.withValues(alpha: 0.1) : Colors.transparent,
+            color: isSelected
+                ? AppColors.accent.withValues(alpha: 0.1)
+                : Colors.transparent,
             child: FileListItem(
               file: item,
               // IMPORTANT: leave this null. A no-op callback here takes
@@ -942,7 +957,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                   color: isSelected ? AppColors.accent : AppColors.surface,
                   borderRadius: BorderRadius.circular(11),
                   border: Border.all(
-                    color: isSelected ? AppColors.accent : AppColors.textTertiary,
+                    color:
+                        isSelected ? AppColors.accent : AppColors.textTertiary,
                     width: 2,
                   ),
                 ),
@@ -1125,7 +1141,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
   PreferredSizeWidget _buildDefaultAppBar() {
     final hasClipboardItems = _clipboard.hasItems;
-    
+
     return AppBar(
       primary: !widget.embedded,
       automaticallyImplyLeading: false,
@@ -1157,7 +1173,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
           ? [
               IconButton(
                 tooltip: 'Paste',
-                icon: const Icon(LucideIcons.clipboard, color: AppColors.accent),
+                icon:
+                    const Icon(LucideIcons.clipboard, color: AppColors.accent),
                 onPressed: _paste,
               ),
             ]
@@ -1387,12 +1404,14 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                             },
                             itemBuilder: (context, i) {
                               final item = controlled[i];
-                              final isSelected = _selectionMode && _selectedPaths.contains(item.path);
+                              final isSelected = _selectionMode &&
+                                  _selectedPaths.contains(item.path);
 
                               return EntranceItem(
                                 index: i,
                                 child: PressableScale(
-                                  child: _buildSelectableListItem(item, isSelected),
+                                  child: _buildSelectableListItem(
+                                      item, isSelected),
                                 ),
                               );
                             },

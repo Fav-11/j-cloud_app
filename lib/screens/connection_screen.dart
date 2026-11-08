@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:my_cloud_app/screens/root_shell.dart';
 import '../services/api_service.dart';
+import 'pairing_screen.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/delayed_spinner.dart';
@@ -15,10 +16,18 @@ class ConnectionScreen extends StatefulWidget {
   State<ConnectionScreen> createState() => _ConnectionScreenState();
 }
 
+/// Distinct UI states surfaced on the connection screen so the user can
+/// tell whether the laptop is unreachable (connection failed) or simply
+/// not yet paired (pairing invalidated).
+enum _ConnectionState {
+  checking,
+  connected,
+  connectionFailed,
+  pairingInvalidated,
+}
+
 class _ConnectionScreenState extends State<ConnectionScreen> {
-  String? _error;
-  String? _connectionMode;
-  bool _connecting = false;
+  _ConnectionState _state = _ConnectionState.checking;
 
   @override
   void initState() {
@@ -31,8 +40,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     AppLog.d('ConnectionScreen', '_connectAutomatically started');
 
     setState(() {
-      _connecting = true;
-      _error = null;
+      _state = _ConnectionState.checking;
     });
 
     // ------------------------------------------------------------
@@ -60,11 +68,6 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
     if (onlineSession == null && !onlineUnreachable) {
       // Not signed in — the account is the blocker, not the laptop.
-      setState(() {
-        _connecting = false;
-        _connectionMode = ApiService.connectionMode;
-      });
-
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           builder: (_) => const LoginScreen(),
@@ -96,29 +99,211 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
     if (!mounted) return;
 
+    if (ApiService.isOffline) {
+      // Laptop is unreachable — connection failed, not a pairing problem.
+      setState(() {
+        _state = _ConnectionState.connectionFailed;
+      });
+      return;
+    }
+
+    if (!paired) {
+      // Laptop is reachable but this phone is not paired with it —
+      // pairing is invalidated or never established.
+      setState(() {
+        _state = _ConnectionState.pairingInvalidated;
+      });
+      return;
+    }
+
+    // Laptop reachable and paired — continue into the app.
     setState(() {
-      _connecting = false;
-      _connectionMode = ApiService.connectionMode;
+      _state = _ConnectionState.connected;
     });
 
-    // ------------------------------------------------------------
-    // A1: THE OFFLINE LAPTOP IS NO LONGER A DEAD END.
-    //
-    // Signed in (or the online service is only unreachable): always
-    // continue into the app. Home shows the offline badge when the
-    // laptop cannot be reached; Account / Settings / Subscription
-    // reach the Online Backend directly.
-    //
-    // D09: the old "not reachable" message was set and then
-    // immediately navigated away from, so nobody ever saw it. It is
-    // replaced by the pair prompt, which RootShell keeps visible
-    // whenever this phone has no laptop session.
-    // ------------------------------------------------------------
+    if (!mounted) return;
 
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => RootShell(showPairPrompt: !paired),
+        builder: (_) => const RootShell(),
       ),
+    );
+  }
+
+  /// Re-runs the automatic connection flow (used by "Try Again").
+  Future<void> _retryConnection() async {
+    await _connectAutomatically();
+  }
+
+  /// Opens the pairing screen so the user can pair or re-pair manually.
+  void _openPairing() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => const PairDeviceScreen(),
+      ),
+    );
+  }
+
+  /// Continues into the app without pairing, with the pair prompt shown.
+  void _continueWithoutPairing() {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => const RootShell(showPairPrompt: true),
+      ),
+    );
+  }
+
+  Widget _buildStateContent() {
+    switch (_state) {
+      case _ConnectionState.checking:
+        return _buildChecking();
+      case _ConnectionState.connected:
+        return _buildConnected();
+      case _ConnectionState.connectionFailed:
+        return _buildConnectionFailed();
+      case _ConnectionState.pairingInvalidated:
+        return _buildPairingInvalidated();
+    }
+  }
+
+  Widget _buildChecking() {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const DelayedSpinner(),
+        const SizedBox(height: AppSpacing.lg),
+        Text(
+          'Connecting to your laptop...',
+          style: Theme.of(context).textTheme.bodyMedium,
+          textAlign: TextAlign.center,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConnected() {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const Icon(
+          Icons.check_circle,
+          color: AppColors.success,
+          size: 64,
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Text(
+          'Connected',
+          style: Theme.of(context).textTheme.headlineMedium,
+          textAlign: TextAlign.center,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConnectionFailed() {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const Icon(
+          Icons.wifi_off,
+          color: AppColors.danger,
+          size: 64,
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Text(
+          'Could not connect to your laptop',
+          style: Theme.of(context).textTheme.headlineMedium,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Text(
+          'Your laptop is offline or not on this network.',
+          style: const TextStyle(
+            color: AppColors.textSecondary,
+            fontSize: 14,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        // Primary action: retry the connection flow.
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: ElevatedButton(
+            onPressed: _retryConnection,
+            child: const Text('Try Again'),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        // Secondary action: pair anyway — the pairing screen performs its
+        // own discovery, so it can find a laptop on a different network.
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: OutlinedButton(
+            onPressed: _openPairing,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.accent,
+              side: const BorderSide(color: AppColors.accent),
+            ),
+            child: const Text('Pair anyway'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPairingInvalidated() {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const Icon(
+          Icons.link,
+          color: AppColors.accent,
+          size: 64,
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Text(
+          'Pair your laptop',
+          style: Theme.of(context).textTheme.headlineMedium,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Text(
+          'This phone is not paired with a laptop yet. '
+          'Pair it to access your files.',
+          style: const TextStyle(
+            color: AppColors.textSecondary,
+            fontSize: 14,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        // Primary action: open the pairing screen.
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: ElevatedButton(
+            onPressed: _openPairing,
+            child: const Text('Pair now'),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        // Secondary action: continue without pairing — account and
+        // subscription screens stay reachable via RootShell's pair prompt.
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: OutlinedButton(
+            onPressed: _continueWithoutPairing,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.accent,
+              side: const BorderSide(color: AppColors.accent),
+            ),
+            child: const Text('Continue without pairing'),
+          ),
+        ),
+      ],
     );
   }
 
@@ -140,47 +325,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
                 const SizedBox(height: AppSpacing.md),
-                if (_connecting) ...[
-                  // Fade in instead of flashing if the handshake is
-                  // nearly instant.
-                  const DelayedSpinner(),
-                  const SizedBox(height: AppSpacing.lg),
-                  Text(
-                    'Connecting to your laptop...',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                ],
-                if (!_connecting &&
-                    _connectionMode != null &&
-                    _connectionMode != 'offline') ...[
-                  Text(
-                    _connectionMode == 'local'
-                        ? 'Connected locally'
-                        : 'Connected remotely',
-                    style: const TextStyle(
-                      color: AppColors.accent,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-                if (_error != null) ...[
-                  const SizedBox(height: AppSpacing.lg),
-                  Text(
-                    _error!,
-                    style: const TextStyle(
-                      color: AppColors.danger,
-                      fontSize: 13,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: AppSpacing.lg),
-                  TextButton(
-                    onPressed: _connectAutomatically,
-                    child: const Text('Try Again'),
-                  ),
-                ],
+                _buildStateContent(),
               ],
             ),
           ),

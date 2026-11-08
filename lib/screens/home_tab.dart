@@ -633,6 +633,35 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                 const SizedBox(height: 24),
 
                 // =========================================================
+                // CONNECTION METHODS
+                // =========================================================
+
+                const _SectionTitle(
+                  title: 'Connect via',
+                ),
+
+                const SizedBox(height: 10),
+
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _ConnectionMethodTile(
+                      method: ConnectionMethod.lan,
+                    ),
+                    const SizedBox(height: 10),
+                    _ConnectionMethodTile(
+                      method: ConnectionMethod.relay,
+                    ),
+                    const SizedBox(height: 10),
+                    _ConnectionMethodTile(
+                      method: ConnectionMethod.quickTunnel,
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 28),
+
+                // =========================================================
                 // STORAGE
                 // =========================================================
 
@@ -1247,6 +1276,228 @@ class _SectionTitle extends StatelessWidget {
 }
 
 // =============================================================
+// CONNECTION METHOD TILE
+// =============================================================
+
+class _ConnectionMethodTile extends StatelessWidget {
+  final ConnectionMethod method;
+
+  const _ConnectionMethodTile({
+    required this.method,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final label = ApiService.manualMethodLabel(method);
+    final icon = ApiService.manualMethodIcon(method);
+
+    return ValueListenableBuilder<ManualConnectionState>(
+      valueListenable: _notifierFor(method),
+      builder: (context, state, _) {
+        final isConnecting = state.status == ManualConnectionStatus.connecting;
+        final isConnected = state.status == ManualConnectionStatus.connected;
+        final isFailed = state.status == ManualConnectionStatus.failed;
+        final isUnavailable =
+            state.status == ManualConnectionStatus.unavailable;
+
+        final Color borderColor;
+        final Color iconColor;
+        final Color textColor;
+        final Color statusColor;
+        final String statusText;
+
+        if (isConnected) {
+          borderColor = AppColors.success;
+          iconColor = AppColors.success;
+          textColor = AppColors.textPrimary;
+          statusColor = AppColors.success;
+          statusText =
+              state.detail != null ? '${state.detail!}ms' : 'Connected';
+        } else if (isConnecting) {
+          borderColor = AppColors.accent;
+          iconColor = AppColors.accent;
+          textColor = AppColors.textPrimary;
+          statusColor = AppColors.accent;
+          statusText = 'Connecting…';
+        } else if (isFailed) {
+          borderColor = AppColors.danger;
+          iconColor = AppColors.danger;
+          textColor = AppColors.textPrimary;
+          statusColor = AppColors.danger;
+          statusText = 'Failed';
+        } else if (isUnavailable) {
+          borderColor = AppColors.textTertiary;
+          iconColor = AppColors.textTertiary;
+          textColor = AppColors.textTertiary;
+          statusColor = AppColors.textTertiary;
+          statusText = 'Unavailable';
+        } else {
+          borderColor = AppColors.divider;
+          iconColor = AppColors.textTertiary;
+          textColor = AppColors.textSecondary;
+          statusColor = AppColors.textTertiary;
+          statusText = 'Available';
+        }
+
+        return InkWell(
+          onTap: ApiService.manualSwitchInProgress
+              ? null
+              : () async {
+                  // Remote methods require Premium; gate client-side so the
+                  // user hears it immediately instead of waiting for the
+                  // backend to refuse the relay session or tunnel URL.
+                  if (method == ConnectionMethod.relay ||
+                      method == ConnectionMethod.quickTunnel) {
+                    if (ApiService.subscriptionPlan.toUpperCase() !=
+                        'PREMIUM') {
+                      if (!context.mounted) return;
+                      AppSnackBar.error(
+                        ScaffoldMessenger.of(context),
+                        'Remote access requires Premium. '
+                        'Upgrade your plan to use Relay or Quick Tunnel.',
+                      );
+                      return;
+                    }
+                  }
+                  await ApiService.selectConnectionMethod(method);
+                },
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
+            decoration: BoxDecoration(
+              color: isConnected
+                  ? AppColors.success.withValues(alpha: 0.10)
+                  : AppColors.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: borderColor,
+                width: isConnected ? 2 : 1,
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color:
+                        isConnected ? AppColors.success : AppColors.background,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    icon,
+                    color: isConnected ? AppColors.onAccent : iconColor,
+                    size: 18,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            label,
+                            style: TextStyle(
+                              color: textColor,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          if (isConnecting)
+                            const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppColors.accent,
+                              ),
+                            )
+                          else if (isConnected)
+                            const Icon(
+                              LucideIcons.checkCircle,
+                              color: AppColors.success,
+                              size: 14,
+                            )
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        statusText,
+                        style: TextStyle(
+                          color: statusColor,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      if (isFailed && ApiService.lanFailure != null
+                          ? method == ConnectionMethod.lan
+                          : isFailed && ApiService.relayFailure != null
+                              ? method == ConnectionMethod.relay
+                              : isFailed &&
+                                      ApiService.quickTunnelFailure != null
+                                  ? method == ConnectionMethod.quickTunnel
+                                  : false)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            _failureFor(method) ?? '',
+                            style: const TextStyle(
+                              color: AppColors.danger,
+                              fontSize: 10,
+                              fontStyle: FontStyle.italic,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (!isConnecting && !isConnected)
+                  Icon(
+                    LucideIcons.chevronRight,
+                    color: AppColors.textTertiary,
+                    size: 16,
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  ValueNotifier<ManualConnectionState> _notifierFor(
+    ConnectionMethod method,
+  ) {
+    switch (method) {
+      case ConnectionMethod.lan:
+        return ApiService.manualLanState;
+      case ConnectionMethod.relay:
+        return ApiService.manualRelayState;
+      case ConnectionMethod.quickTunnel:
+        return ApiService.manualQuickTunnelState;
+    }
+  }
+
+  String? _failureFor(ConnectionMethod method) {
+    switch (method) {
+      case ConnectionMethod.lan:
+        return ApiService.lanFailure;
+      case ConnectionMethod.relay:
+        return ApiService.relayFailure;
+      case ConnectionMethod.quickTunnel:
+        return ApiService.quickTunnelFailure;
+    }
+  }
+}
+
+// =============================================================
 // QUICK ACCESS CARD
 // =============================================================
 
@@ -1342,8 +1593,9 @@ class ContainerSkeleton extends StatelessWidget {
 String _formatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-  if (bytes < 1024 * 1024 * 1024)
+  if (bytes < 1024 * 1024 * 1024) {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
 }
 

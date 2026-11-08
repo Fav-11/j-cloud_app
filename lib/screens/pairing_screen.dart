@@ -5,7 +5,7 @@
 // the same code itself and sends the sign-in only if they match.
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
+import 'package:my_cloud_app/theme/app_colors.dart';
 import '../services/api_service.dart';
 import '../widgets/pressable_scale.dart';
 import 'root_shell.dart';
@@ -250,7 +250,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                 _codeShowing
                     ? 'A 6-digit check code is now showing on your laptop. '
                         'Type it here.'
-                    : 'Make sure My Cloud Server is running on your laptop '
+                    : 'Make sure j-Cloud Server is running on your laptop '
                         'and this phone is on the same Wi-Fi, then tap '
                         'Start pairing.',
                 textAlign: TextAlign.center,
@@ -293,7 +293,10 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                         : (_codeShowing ? _pairLaptop : _startPairing),
                     child: _isBusy
                         ? const CircularProgressIndicator()
-                        : Text(_codeShowing ? 'PAIR LAPTOP' : 'START PAIRING'),
+                        : Text(
+                            _codeShowing ? 'PAIR LAPTOP' : 'START PAIRING',
+                            style: TextStyle(color: AppColors.textPrimary),
+                          ),
                   ),
                 ),
               ),
@@ -301,13 +304,24 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                 const SizedBox(height: 12),
                 TextButton(
                   onPressed: _isBusy ? null : _startAgain,
-                  child: const Text('Start again'),
+                  child: const Text(
+                    'Start again',
+                  ),
                 ),
               ],
               const SizedBox(height: 12),
-              TextButton(
-                onPressed: _isBusy ? null : _notNow,
-                child: const Text('Not now'),
+              SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.onAccent,
+                    backgroundColor: AppColors.danger,
+                  ),
+                  onPressed: _isBusy ? null : _notNow,
+                  child: const Text(
+                    'Not now',
+                  ),
+                ),
               ),
             ],
           ),

@@ -1,4 +1,3 @@
-
 // lib/screens/subscription_screen.dart
 
 import 'package:flutter/material.dart';
@@ -20,12 +19,10 @@ class SubscriptionScreen extends StatefulWidget {
   const SubscriptionScreen({super.key});
 
   @override
-  State<SubscriptionScreen> createState() =>
-      _SubscriptionScreenState();
+  State<SubscriptionScreen> createState() => _SubscriptionScreenState();
 }
 
-class _SubscriptionScreenState
-    extends State<SubscriptionScreen>
+class _SubscriptionScreenState extends State<SubscriptionScreen>
     with WidgetsBindingObserver {
   bool _isLoading = true;
   bool _isPaymentLoading = false;
@@ -68,8 +65,7 @@ class _SubscriptionScreenState
 
   /// From /auth/me. Null when the profile has not loaded, in which case
   /// the backend remains the only authority.
-  bool get _emailVerified =>
-      _userProfile?['user']?['email_verified'] == true;
+  bool get _emailVerified => _userProfile?['user']?['email_verified'] == true;
 
   // F8 / D26. Prices and limits come from the online service. Null
   // while loading or after a failure; the buy buttons stay disabled
@@ -265,7 +261,7 @@ class _SubscriptionScreenState
   }
 
   Future<void> _loadData() async {
-     AppLog.d('Subscription', '_loadData started');
+    AppLog.d('Subscription', '_loadData started');
     if (mounted) {
       setState(() {
         _isLoading = true;
@@ -277,18 +273,17 @@ class _SubscriptionScreenState
 
     final profileResult = await OnlineService.fetchProfileResult();
     final profile = profileResult.data;
-     AppLog.d('Subscription', 'Profile result -> $profile');
+    AppLog.d('Subscription', 'Profile result -> $profile');
 
-     AppLog.d('Subscription', 'Fetching devices…');
+    AppLog.d('Subscription', 'Fetching devices…');
     final devicesResult = await OnlineService.fetchDevicesResult();
     final devices = devicesResult.orElse(<dynamic>[]);
-     AppLog.d('Subscription', 'Devices result -> $devices');
+    AppLog.d('Subscription', 'Devices result -> $devices');
 
-     AppLog.d('Subscription', 'Fetching subscription…');
+    AppLog.d('Subscription', 'Fetching subscription…');
     final planResult = await ApiService.fetchSubscriptionStatusResult();
     AppLog.d('Subscription', 'Subscription fetch completed');
     await plansLoad;
-    
 
     if (!mounted) {
       return;
@@ -308,7 +303,7 @@ class _SubscriptionScreenState
       _trialEligible = ApiService.subscriptionTrialEligible;
       _isLoading = false;
     });
-      AppLog.d('Subscription', '_loadData completed');
+    AppLog.d('Subscription', '_loadData completed');
   }
 
   Future<void> _startPayment(
@@ -323,8 +318,7 @@ class _SubscriptionScreenState
       _isPaymentLoading = true;
     });
 
-    final planDisplayName =
-        plan == 'basic' ? 'Basic' : 'Premium';
+    final planDisplayName = plan == 'basic' ? 'Basic' : 'Premium';
 
     AppSnackBar.show(
       ScaffoldMessenger.of(context),
@@ -333,8 +327,7 @@ class _SubscriptionScreenState
 
     // D06 (Batch 4b): the typed version says why the payment
     // could not start.
-    final initResult =
-        await OnlineService.initializePaymentResult(plan);
+    final initResult = await OnlineService.initializePaymentResult(plan);
     final init = initResult.data;
 
     if (!mounted) {
@@ -392,8 +385,7 @@ class _SubscriptionScreenState
 
       AppSnackBar.error(
         ScaffoldMessenger.of(context),
-        failure?.message ??
-            'Payment initialization failed. Please try again.',
+        failure?.message ?? 'Payment initialization failed. Please try again.',
       );
     }
   }
@@ -611,8 +603,7 @@ class _SubscriptionScreenState
     // The backend is the authority on eligibility. If it says the email
     // is unverified, prove ownership and retry ONCE; any other refusal
     // (already used, active paid Premium) is shown as the real answer.
-    if (failure?.code == 'email_verification_required' &&
-        !afterVerification) {
+    if (failure?.code == 'email_verification_required' && !afterVerification) {
       AppSnackBar.error(
         ScaffoldMessenger.of(context),
         failure!.message,
@@ -649,17 +640,13 @@ class _SubscriptionScreenState
         vertical: 5,
       ),
       decoration: BoxDecoration(
-        color: highlighted
-            ? AppColors.accent
-            : AppColors.divider,
+        color: highlighted ? AppColors.accent : AppColors.divider,
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(
         text.toUpperCase(),
         style: TextStyle(
-          color: highlighted
-              ? Colors.black
-              : AppColors.textPrimary,
+          color: highlighted ? Colors.black : AppColors.textPrimary,
           fontWeight: FontWeight.bold,
           fontSize: 12,
         ),
@@ -677,22 +664,17 @@ class _SubscriptionScreenState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(
-            enabled
-                ? LucideIcons.circleCheck
-                : LucideIcons.circleX,
+            enabled ? LucideIcons.circleCheck : LucideIcons.circleX,
             size: 18,
-            color: enabled
-                ? AppColors.accent
-                : AppColors.textSecondary,
+            color: enabled ? AppColors.accent : AppColors.textSecondary,
           ),
           const SizedBox(width: 9),
           Expanded(
             child: Text(
               text,
               style: TextStyle(
-                color: enabled
-                    ? AppColors.textPrimary
-                    : AppColors.textSecondary,
+                color:
+                    enabled ? AppColors.textPrimary : AppColors.textSecondary,
                 fontSize: 13,
               ),
             ),
@@ -733,7 +715,7 @@ class _SubscriptionScreenState
                   height: 20,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    color: Colors.black,
+                    color: Colors.white,
                   ),
                 )
               : Text(
@@ -847,24 +829,20 @@ class _SubscriptionScreenState
       width: double.infinity,
       padding: const EdgeInsets.all(AppSpacing.xl),
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: AppColors.background,
         borderRadius: BorderRadius.circular(
           AppRadius.xl,
         ),
         border: Border.all(
-          color: currentPlan
-              ? AppColors.accent
-              : AppColors.divider,
+          color: currentPlan ? AppColors.success : AppColors.accentLight,
           width: currentPlan ? 2 : 1,
         ),
       ),
       child: Column(
-        crossAxisAlignment:
-            CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment:
-                MainAxisAlignment.spaceBetween,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
                 'BASIC',
@@ -881,11 +859,8 @@ class _SubscriptionScreenState
                 ),
             ],
           ),
-
           const SizedBox(height: 8),
-
           _buildPrice('basic'),
-
           Text(
             _billingLabel('basic'),
             style: const TextStyle(
@@ -893,9 +868,7 @@ class _SubscriptionScreenState
               fontSize: 12,
             ),
           ),
-
           const SizedBox(height: AppSpacing.lg),
-
           if (_plans?['basic'] != null)
             _buildFeature(
               _laptopLabel(_plans!['basic']!.laptopLimit),
@@ -914,15 +887,6 @@ class _SubscriptionScreenState
           _buildFeature(
             'Basic file management',
           ),
-          _buildFeature(
-            'No remote access',
-            enabled: false,
-          ),
-          _buildFeature(
-            'No folder creation',
-            enabled: false,
-          ),
-
           if (!currentPlan) ...[
             const SizedBox(height: AppSpacing.md),
             _buildBuyButton(
@@ -942,29 +906,19 @@ class _SubscriptionScreenState
       width: double.infinity,
       padding: const EdgeInsets.all(AppSpacing.xl),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            AppColors.accent.withAlpha(50),
-            AppColors.surface,
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
         borderRadius: BorderRadius.circular(
           AppRadius.xl,
         ),
         border: Border.all(
-          color: AppColors.accent,
-          width: 2,
+          color: currentPlan ? AppColors.success : AppColors.accentLight,
+          width: currentPlan ? 2 : 1,
         ),
       ),
       child: Column(
-        crossAxisAlignment:
-            CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment:
-                MainAxisAlignment.spaceBetween,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
                 'PREMIUM',
@@ -980,11 +934,8 @@ class _SubscriptionScreenState
               ),
             ],
           ),
-
           const SizedBox(height: 8),
-
           _buildPrice('premium'),
-
           Text(
             _billingLabel('premium'),
             style: const TextStyle(
@@ -992,13 +943,14 @@ class _SubscriptionScreenState
               fontSize: 12,
             ),
           ),
-
           const SizedBox(height: AppSpacing.lg),
-
           if (_plans?['premium'] != null)
             _buildFeature(
               _laptopLabel(_plans!['premium']!.laptopLimit),
             ),
+          _buildFeature(
+            'Video Streaming',
+          ),
           _buildFeature(
             'Remote access',
           ),
@@ -1014,9 +966,8 @@ class _SubscriptionScreenState
             'Create folders',
           ),
           _buildFeature(
-            'Full My Cloud experience',
+            'Full j-Cloud experience',
           ),
-
           if (!currentPlan) ...[
             const SizedBox(height: AppSpacing.md),
             _buildBuyButton(
@@ -1041,8 +992,8 @@ class _SubscriptionScreenState
 
     var value = raw;
 
-    final hasZone = value.endsWith('Z') ||
-        RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(value);
+    final hasZone =
+        value.endsWith('Z') || RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(value);
 
     if (!hasZone) {
       value = '${value}Z';
@@ -1189,17 +1140,15 @@ class _SubscriptionScreenState
           AppRadius.xl,
         ),
         border: Border.all(
-          color: AppColors.accent,
-          width: 2,
+          color: AppColors.textTertiary,
+          width: 1,
         ),
       ),
       child: Column(
-        crossAxisAlignment:
-            CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment:
-                MainAxisAlignment.spaceBetween,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
                 'FREE TRIAL',
@@ -1215,9 +1164,7 @@ class _SubscriptionScreenState
               ),
             ],
           ),
-
           const SizedBox(height: AppSpacing.md),
-
           Text(
             remainingText,
             style: const TextStyle(
@@ -1226,7 +1173,6 @@ class _SubscriptionScreenState
               fontWeight: FontWeight.w600,
             ),
           ),
-
           if (ends != null) ...[
             const SizedBox(height: 8),
             Text(
@@ -1237,9 +1183,7 @@ class _SubscriptionScreenState
               ),
             ),
           ],
-
           const SizedBox(height: 8),
-
           const Text(
             'Your trial includes every Premium feature. '
             'When it ends, choose Basic or Premium to keep access.',
@@ -1268,12 +1212,10 @@ class _SubscriptionScreenState
         ),
       ),
       child: Column(
-        crossAxisAlignment:
-            CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment:
-                MainAxisAlignment.spaceBetween,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
                 'LOCKED',
@@ -1289,20 +1231,16 @@ class _SubscriptionScreenState
               ),
             ],
           ),
-
           const SizedBox(height: AppSpacing.md),
-
           const Text(
-            'Your My Cloud account is currently locked.',
+            'Your  j-Cloud account is currently locked.',
             style: TextStyle(
               color: AppColors.textPrimary,
               fontSize: 15,
               fontWeight: FontWeight.w600,
             ),
           ),
-
           const SizedBox(height: 8),
-
           const Text(
             'Choose Basic for local laptop access or '
             'Premium for full remote access.',
@@ -1430,8 +1368,7 @@ class _SubscriptionScreenState
 
   Widget _buildDevicesSection() {
     return Column(
-      crossAxisAlignment:
-          CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
           'Paired Devices',
@@ -1441,9 +1378,7 @@ class _SubscriptionScreenState
             fontWeight: FontWeight.bold,
           ),
         ),
-
         const SizedBox(height: AppSpacing.md),
-
         if (_devicesLoadFailed)
           const Text(
             'Could not load your laptops. Pull down to try again.',
@@ -1461,11 +1396,9 @@ class _SubscriptionScreenState
         else
           ListView.separated(
             shrinkWrap: true,
-            physics:
-                const NeverScrollableScrollPhysics(),
+            physics: const NeverScrollableScrollPhysics(),
             itemCount: _devices.length,
-            separatorBuilder: (_, __) =>
-                const SizedBox(
+            separatorBuilder: (_, __) => const SizedBox(
               height: AppSpacing.sm,
             ),
             itemBuilder: (context, i) {
@@ -1477,8 +1410,7 @@ class _SubscriptionScreenState
                 ),
                 decoration: BoxDecoration(
                   color: AppColors.surface,
-                  borderRadius:
-                      BorderRadius.circular(
+                  borderRadius: BorderRadius.circular(
                     AppRadius.lg,
                   ),
                   border: Border.all(
@@ -1496,27 +1428,19 @@ class _SubscriptionScreenState
                     ),
                     Expanded(
                       child: Column(
-                        crossAxisAlignment:
-                            CrossAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            dev['device_name']
-                                    ?.toString() ??
-                                'Laptop',
-                            style:
-                                const TextStyle(
-                              color:
-                                  AppColors.textPrimary,
-                              fontWeight:
-                                  FontWeight.bold,
+                            dev['device_name']?.toString() ?? 'Laptop',
+                            style: const TextStyle(
+                              color: AppColors.textPrimary,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
                           Text(
                             'IP: ${dev['local_ip'] ?? 'Unknown'}',
-                            style:
-                                const TextStyle(
-                              color:
-                                  AppColors.textSecondary,
+                            style: const TextStyle(
+                              color: AppColors.textSecondary,
                               fontSize: 12,
                             ),
                           ),
@@ -1561,39 +1485,39 @@ class _SubscriptionScreenState
     return EntranceItem(
       index: 0,
       child: Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: AppSpacing.lg),
-      padding: const EdgeInsets.all(AppSpacing.lg),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: AppColors.accent, width: 2),
-      ),
-      child: Row(
-        children: [
-          const Icon(LucideIcons.circleCheck, color: AppColors.accent),
-          const SizedBox(width: AppSpacing.sm),
-          const Expanded(
-            child: Text(
-              'Payment confirmed. Your plan is active.',
-              style: TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: AppSpacing.lg),
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          border: Border.all(color: AppColors.accent, width: 2),
+        ),
+        child: Row(
+          children: [
+            const Icon(LucideIcons.circleCheck, color: AppColors.accent),
+            const SizedBox(width: AppSpacing.sm),
+            const Expanded(
+              child: Text(
+                'Payment confirmed. Your plan is active.',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
-          ),
-          IconButton(
-            icon: const Icon(
-              LucideIcons.x,
-              color: AppColors.textSecondary,
-              size: 18,
+            IconButton(
+              icon: const Icon(
+                LucideIcons.x,
+                color: AppColors.textSecondary,
+                size: 18,
+              ),
+              onPressed: () => setState(() => _paymentJustConfirmed = false),
             ),
-            onPressed: () => setState(() => _paymentJustConfirmed = false),
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
     );
   }
 
@@ -1603,14 +1527,11 @@ class _SubscriptionScreenState
 
     final status = _status;
 
-    final isLocked =
-        plan.toLowerCase() == 'locked';
+    final isLocked = plan.toLowerCase() == 'locked';
 
-    final isBasic =
-        plan.toLowerCase() == 'basic';
+    final isBasic = plan.toLowerCase() == 'basic';
 
-    final isPremium =
-        plan.toLowerCase() == 'premium';
+    final isPremium = plan.toLowerCase() == 'premium';
 
     // During a trial the backend reports the Premium access tier with
     // is_trial = true. Trial is checked first: it is a fourth display
@@ -1621,12 +1542,10 @@ class _SubscriptionScreenState
     // would refuse activation anyway. An eligible account keeps seeing
     // it until the trial is used (the marker is cleared then).
     final isPaidPremium = isPremium && !isTrial;
-    final showTrialOffer =
-        _trialEligible && !isTrial && !isPaidPremium;
+    final showTrialOffer = _trialEligible && !isTrial && !isPaidPremium;
 
     return Scaffold(
       backgroundColor: AppColors.background,
-
       appBar: AppBar(
         backgroundColor: AppColors.background,
         elevation: 0,
@@ -1634,7 +1553,6 @@ class _SubscriptionScreenState
           'Account & Subscription',
         ),
       ),
-
       body: _isLoading
           // Same no-flash spinner contract as the other screens.
           ? const Center(child: DelayedSpinner())
@@ -1642,19 +1560,16 @@ class _SubscriptionScreenState
               onRefresh: _loadData,
               color: AppColors.accent,
               child: SingleChildScrollView(
-                physics:
-                    const AlwaysScrollableScrollPhysics(),
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(
                   AppSpacing.xl,
                 ),
                 child: Column(
-                  crossAxisAlignment:
-                      CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // Durable success card, shown after the backend
                     // confirms a payment (survives until dismissed).
-                    if (_paymentJustConfirmed)
-                      _buildPaymentConfirmedCard(),
+                    if (_paymentJustConfirmed) _buildPaymentConfirmedCard(),
 
                     // Why the account or plan could not be refreshed (D06)
                     if (_accountLoadError != null)
@@ -1673,14 +1588,12 @@ class _SubscriptionScreenState
                     // USER INFORMATION
                     Container(
                       width: double.infinity,
-                      padding:
-                          const EdgeInsets.all(
+                      padding: const EdgeInsets.all(
                         AppSpacing.lg,
                       ),
                       decoration: BoxDecoration(
                         color: AppColors.surface,
-                        borderRadius:
-                            BorderRadius.circular(
+                        borderRadius: BorderRadius.circular(
                           AppRadius.lg,
                         ),
                         border: Border.all(
@@ -1688,34 +1601,25 @@ class _SubscriptionScreenState
                         ),
                       ),
                       child: Column(
-                        crossAxisAlignment:
-                            CrossAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            _userProfile?['user']
-                                        ?['username']
+                            _userProfile?['user']?['username']
                                     ?.toString()
                                     .toUpperCase() ??
                                 'MY CLOUD USER',
-                            style:
-                                const TextStyle(
-                              color:
-                                  AppColors.textPrimary,
+                            style: const TextStyle(
+                              color: AppColors.textPrimary,
                               fontSize: 18,
-                              fontWeight:
-                                  FontWeight.bold,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            _userProfile?['user']
-                                        ?['email']
-                                    ?.toString() ??
+                            _userProfile?['user']?['email']?.toString() ??
                                 'No email logged in',
-                            style:
-                                const TextStyle(
-                              color:
-                                  AppColors.textSecondary,
+                            style: const TextStyle(
+                              color: AppColors.textSecondary,
                               fontSize: 14,
                             ),
                           ),
@@ -1729,17 +1633,14 @@ class _SubscriptionScreenState
 
                     // CURRENT PLAN
                     Row(
-                      mainAxisAlignment:
-                          MainAxisAlignment.spaceBetween,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
                           'Current Plan',
                           style: TextStyle(
-                            color:
-                                AppColors.textPrimary,
+                            color: AppColors.textPrimary,
                             fontSize: 20,
-                            fontWeight:
-                                FontWeight.bold,
+                            fontWeight: FontWeight.bold,
                           ),
                         ),
                         _buildPlanBadge(
@@ -1760,8 +1661,7 @@ class _SubscriptionScreenState
                               ? 'Your subscription is active.'
                               : 'No active subscription.',
                       style: const TextStyle(
-                        color:
-                            AppColors.textSecondary,
+                        color: AppColors.textSecondary,
                         fontSize: 13,
                       ),
                     ),
@@ -1773,7 +1673,6 @@ class _SubscriptionScreenState
                     // TRIAL OFFER — eligible but not activated yet.
                     if (showTrialOffer) ...[
                       _buildTrialOfferCard(),
-
                       const SizedBox(
                         height: AppSpacing.lg,
                       ),
@@ -1782,7 +1681,6 @@ class _SubscriptionScreenState
                     // PENDING PAYMENT — only when a reference waits
                     if (_pendingPaymentReference != null) ...[
                       _buildPendingPaymentAction(),
-
                       const SizedBox(
                         height: AppSpacing.lg,
                       ),
@@ -1792,19 +1690,15 @@ class _SubscriptionScreenState
                     // reports the Premium access tier while active.
                     if (isTrial) ...[
                       _buildTrialCard(),
-
                       const SizedBox(
                         height: AppSpacing.xl,
                       ),
-
                       _buildBasicCard(
                         currentPlan: false,
                       ),
-
                       const SizedBox(
                         height: AppSpacing.xl,
                       ),
-
                       _buildPremiumCard(
                         currentPlan: false,
                       ),
@@ -1813,19 +1707,15 @@ class _SubscriptionScreenState
                     // LOCKED
                     if (isLocked) ...[
                       _buildLockedCard(),
-
                       const SizedBox(
                         height: AppSpacing.xl,
                       ),
-
                       _buildBasicCard(
                         currentPlan: false,
                       ),
-
                       const SizedBox(
                         height: AppSpacing.xl,
                       ),
-
                       _buildPremiumCard(
                         currentPlan: false,
                       ),
@@ -1836,11 +1726,9 @@ class _SubscriptionScreenState
                       _buildBasicCard(
                         currentPlan: true,
                       ),
-
                       const SizedBox(
                         height: AppSpacing.xl,
                       ),
-
                       _buildPremiumCard(
                         currentPlan: false,
                       ),
@@ -1851,17 +1739,14 @@ class _SubscriptionScreenState
                       _buildPremiumCard(
                         currentPlan: true,
                       ),
-
                       const SizedBox(
                         height: AppSpacing.md,
                       ),
-
                       const Text(
                         'Premium includes remote access, '
                         'unlimited transfers and folder creation.',
                         style: TextStyle(
-                          color:
-                              AppColors.textSecondary,
+                          color: AppColors.textSecondary,
                           fontSize: 13,
                         ),
                       ),
@@ -1880,4 +1765,3 @@ class _SubscriptionScreenState
     );
   }
 }
-

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting, debugPrint;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -69,9 +70,10 @@ class RelayService {
 
   /// F-1: expected SHA-256 of the relay certificate's DER (lowercase
   /// hex), delivered in the authenticated session-creation response
-  /// together with the relay address it belongs to. Null → the relay
-  /// connection is refused (fail closed); there is no accept-any
-  /// fallback.
+  /// together with the relay address it belongs to. This is a FALLBACK
+  /// for a self-signed relay: when null, the connection relies on
+  /// standard chain + hostname validation only, and an untrusted
+  /// certificate is still refused. It is never "accept anything".
   String? _relayFingerprint;
 
   /// Per-session E2E traffic key (relay security fix #1). Received in
@@ -80,6 +82,88 @@ class RelayService {
   /// so the relay only ever sees ciphertext. Null → tunnel does not
   /// start (fail closed).
   Uint8List? _e2eKey;
+
+  // ------------------------------------------------------------------
+  // Pairing-reliability state (P0 fix set)
+  // ------------------------------------------------------------------
+
+  /// In-flight initialization mutex: concurrent `_ensure()` callers
+  /// share one initialization, so no duplicate session can be created
+  /// by a request burst.
+  Completer<String?>? _initFlight;
+
+  /// Guards against `shutdown()` racing an in-flight `_ensure()`: every
+  /// full teardown bumps this; a mid-flight initialization aborts (and
+  /// cleans its own resources) when the generation it started under no
+  /// longer matches.
+  int _generation = 0;
+
+  /// Pairing re-auths already consumed on the CURRENT session (0â€“3).
+  /// A fresh session resets this; a confirmed pairing resets it; the
+  /// fourth pairing attempt without a partner stops reusing.
+  int _pairingRetries = 0;
+
+  /// Total pairing attempts allowed per session: the first one plus at
+  /// most three re-auths, all inside the original session TTL.
+  static const int _maxPairingAttempts = 4;
+
+  /// Per-attempt pairing-ack budget: how long to wait for the laptop to
+  /// join (status polling / tunnel probe) before declaring this round
+  /// over. Backed by the relay's own pairing window (~30 s).
+  static const Duration _pairingAckBudget = Duration(seconds: 45);
+
+  /// Bounded status-poll interval with mild growth.
+  static const Duration _ackPollInterval = Duration(milliseconds: 2500);
+  static const Duration _ackPollIntervalMax = Duration(seconds: 4);
+
+  /// Upper bound we allow for the relay's server-provided
+  /// `retry_after_seconds` (defensive: never wait on a huge value).
+  static const int _maxRetryAfterSeconds = 30;
+
+  /// The last MSG_REJECT this connection received (parsed), null when
+  /// none. Reusable reasons (pairing_timeout / pairing_failed) keep the
+  /// session alive for a re-auth; anything else is terminal.
+  String? _lastRejectReason;
+  int? _lastRejectRetryAfterSeconds;
+
+  /// True once the pairing was CONFIRMED (ack polling succeeded).
+  /// A transport loss after this point is terminal for the session:
+  /// the backend would keep reporting 'established' while the relay
+  /// actually waits for a laptop that has already left, so a reconnect
+  /// needs a fresh session rather than a re-auth.
+  bool _sessionEstablished = false;
+
+  /// When the current relay session expires (backend: expires_at, or
+  /// created_at + 600 s). Naive backend UTC stamps, parsed with
+  /// [parseBackendUtc] so they are never mistaken for device-local time.
+  DateTime? _sessionExpiresAt;
+
+  /// Application-level NAT keep-alive (see _connect): a tiny mux ABORT
+  /// for an unknown stream every interval — a no-op for the laptop and
+  /// the relay, but enough traffic to keep mobile NAT mappings open.
+  /// Started ONLY while a session is confirmed established; cancelled by
+  /// every teardown path.
+  Timer? _keepAliveTimer;
+
+  /// Heartbeat cadence: aggressive mobile gateways commonly evict idle
+  /// UDP/TCP mappings after ~200-300 s; two minutes is comfortably
+  /// under that and still negligible traffic (~7 tiny frames/h).
+  static const Duration _keepAliveInterval = Duration(seconds: 120);
+
+  /// The exact trust decision `_connect` hands to `onBadCertificate`.
+  ///
+  /// Standard chain + hostname validation has ALREADY failed when this
+  /// runs. With no pin there is no fallback authority, so the answer is
+  /// false — a CA-validated relay never reaches here at all, and an
+  /// untrusted certificate is refused rather than silently accepted.
+  @visibleForTesting
+  static bool relayTrustDecision(X509Certificate cert, String? pin) =>
+      pin == null ? false : RelayTlsTrust.acceptBadCertificate(cert, pin);
+
+  /// Stream id used exclusively by heartbeats. Real requests pick ids
+  /// starting at 0 and counting up, so the heartbeat id is far out of
+  /// the way; the laptop pops an unknown id → no-op.
+  static const int _keepAliveStreamId = 0x7FFFFF00;
 
   bool get isActive => _socket != null && _proxyServer != null;
 
@@ -102,104 +186,274 @@ class RelayService {
   // ------------------------------------------------------------------
 
   Future<String?> _ensure() async {
+    // In-flight initialization mutex (P0 #1): callers that overlap share
+    // ONE initialization, so duplicate relay connections and duplicate
+    // session creation cannot happen. The completer is both the lock and
+    // the shared result; it is released on BOTH the success and the
+    // failure path (finally below), and only when this flight is still
+    // the registered one (a concurrent shutdown may have swapped state).
+    final inFlight = _initFlight;
+
+    if (inFlight != null) {
+      return inFlight.future;
+    }
+
+    final flight = Completer<String?>();
+    _initFlight = flight;
+
+    try {
+      final result = await _ensureLocked();
+
+      flight.complete(result);
+
+      return result;
+    } catch (error, stackTrace) {
+      // Shared callers see the same failure instead of each starting a
+      // private initialization cascade.
+      flight.completeError(error, stackTrace);
+      rethrow;
+    } finally {
+      if (identical(_initFlight, flight)) {
+        _initFlight = null;
+      }
+    }
+  }
+
+  /// Real initialization. Runs while the mutex is held.
+  Future<String?> _ensureLocked() async {
     if (isActive) {
       return 'http://127.0.0.1:${_proxyServer!.port}';
     }
 
+    final generation = _generation;
+
+    // A shutdown() racing this initialization must never leave half
+    // installed state behind: every await below is followed by a
+    // generation check.
+    bool shutdownHappened() => _generation != generation;
+
     final token = await OnlineService.getToken();
 
-    if (token == null || token.isEmpty) {
+    if (token == null || token.isEmpty || shutdownHappened()) {
       return null;
     }
 
     final laptopDeviceId = await _findLaptopDeviceId(token);
 
-    if (laptopDeviceId == null) {
+    if (laptopDeviceId == null || shutdownHappened()) {
       return null;
     }
 
     final phoneDeviceId = await _ensurePhoneDeviceId(token);
 
-    // 1. Create the relay session (phone role).
-    final created = await _postOnline(
-      token,
-      '/api/v1/relay/sessions',
-      {
-        'role': 'phone',
-        'device_id': phoneDeviceId,
-        'peer_device_id': laptopDeviceId,
-      },
-    );
+    // SESSION REUSE (P0 #2): whenever a session is still known and its
+    // connection context survived (host + port + TLS pin), re-auth THAT
+    // session instead of creating another one. This is what turns "3
+    // new sessions per 80 s under bad connectivity" into one long-lived
+    // session the laptop can still discover and pair.
+    // A session is reusable while its address survives. The pin is NOT
+    // part of this test: a CA-validated relay legitimately has no pin
+    // (see _connect), and refusing to reuse would create a new session
+    // on every reconnect - the exact churn this fix removes.
+    final canReuse = _relaySessionId != null &&
+        _relayHost != null &&
+        _relayPort != null;
 
-    if (created == null || created.statusCode != 200) {
-      return null;
+    if (!canReuse) {
+      // 1. Create the relay session (phone role).
+      final created = await _postOnline(
+        token,
+        '/api/v1/relay/sessions',
+        {
+          'role': 'phone',
+          'device_id': phoneDeviceId,
+          'peer_device_id': laptopDeviceId,
+        },
+      );
+
+      if (created == null || created.statusCode != 200) {
+        return null;
+      }
+
+      final session = jsonDecode(created.body) as Map<String, dynamic>;
+
+      final relayHost = session['relay_host']?.toString() ?? '';
+      final relayPort = session['relay_port'];
+
+      // F-1: the TLS pin must arrive in the same authenticated response
+      // that told us where the relay is. Without it we do not connect —
+      // silently trusting any certificate is no longer an option.
+      final relayFingerprint = RelayTlsTrust.normalizeFingerprint(
+        session['relay_tls_fingerprint']?.toString(),
+      );
+
+      final sessionId = session['relay_session_id']?.toString();
+
+      // Only the ADDRESS is mandatory. relayFingerprint may legitimately
+      // be absent when the relay presents a CA-issued certificate
+      // (standard validation covers it), so it must not gate the session
+      // here - requiring it made every session unusable and was the
+      // direct cause of the session churn.
+      if (relayHost.isEmpty ||
+          relayPort is! num ||
+          sessionId == null) {
+        // Unusable response for a session THAT EXISTS server-side: park
+        // the id so the cleanup path deletes the orphan (the laptop must
+        // never poll a dead entry). _shutdown() is 404-safe on backends
+        // that predate the DELETE endpoint.
+        _relaySessionId = sessionId;
+        await _shutdown();
+        return null;
+      }
+
+      _relaySessionId = sessionId;
+      _relayHost = relayHost;
+      _relayPort = relayPort.toInt();
+      _relayFingerprint = relayFingerprint;
+      _sessionExpiresAt = parseBackendUtc(session['expires_at']?.toString());
+      _sessionEstablished = false;
+      _pairingRetries = 0;
     }
 
-    final session = jsonDecode(created.body) as Map<String, dynamic>;
+    // ------------------------------------------------------------------
+    // 2-4: connect + authenticate, then WAIT for real pairing.
+    //
+    // The relay's pairing window is ~30 s, the laptop's discovery can
+    // take longer, and a rejected pairing (pairing_timeout /
+    // pairing_failed) leaves the session perfectly valid — so a
+    // rejection means RE-MINT a token for the SAME session and try
+    // again, never a fresh session. Bounded: at most 3 re-auths and
+    // never past the original session TTL; permanent authorization
+    // failures (Premium/device/session revoked) are never retried.
+    // ------------------------------------------------------------------
+    final expiresAt = _sessionExpiresAt;
 
-    final relayHost = session['relay_host']?.toString() ?? '';
-    final relayPort = session['relay_port'];
+    var attempt = _pairingRetries;
 
-    if (relayHost.isEmpty || relayPort is! num) {
-      // Backend has no relay address configured.
-      return null;
-    }
+    while (true) {
+      attempt++;
 
-    _relayHost = relayHost;
-    _relayPort = relayPort.toInt();
-    _relaySessionId = session['relay_session_id'].toString();
+      // TTL guard: everything (mint → TLS connect → pairing window)
+      // must stay meaningful inside the ORIGINAL 600 s session TTL.
+      final remaining = expiresAt == null
+          ? const Duration(seconds: 600)
+          : expiresAt.difference(DateTime.now().toUtc());
 
-    // F-1: the TLS pin must arrive in the same authenticated response
-    // that told us where the relay is. Without it we do not connect —
-    // silently trusting any certificate is no longer an option.
-    final relayFingerprint = RelayTlsTrust.normalizeFingerprint(
-      session['relay_tls_fingerprint']?.toString(),
-    );
+      if (remaining < const Duration(seconds: 20)) {
+        // Session practically spent: clean it up (DELETE) and let the
+        // next call start with a fresh session.
+        await _shutdown();
+        return null;
+      }
 
-    if (relayFingerprint == null) {
+      final canRetry = attempt < _maxPairingAttempts;
+
+      // A re-auth must not inherit the PREVIOUS attempt's reject.
+      _lastRejectReason = null;
+      _lastRejectRetryAfterSeconds = null;
+
+      // 2. Mint a FRESH single-use token (per attempt — tokens are
+      // single-use; and reuse-after-ack would mint a wrong-role token).
+      final minted = await _mintPhoneToken(token, phoneDeviceId);
+
+      if (minted == null || shutdownHappened()) {
+        // Mint failures are authorization failures (Premium lost,
+        // device revoked, session expired/revoked) — never retryable.
+        await _shutdown();
+        return null;
+      }
+
+      _e2eKey = minted.e2eKey;
+
+      // 3. TLS connect + MSG_AUTH. Socket/TLS/handshake failures are
+      // transport-level: same-session reauth if attempts remain.
+      bool connected;
+
+      try {
+        connected = await _connect(minted.relayToken);
+      } catch (_) {
+        connected = false;
+      }
+
+      if (!connected || shutdownHappened()) {
+        if (canRetry && !shutdownHappened()) {
+          _pairingRetries = attempt;
+
+          await Future<void>.delayed(const Duration(seconds: 1));
+          continue;
+        }
+
+        await _shutdown();
+        return null;
+      }
+
+      // 4. Pairing acknowledgement: wait until the backend actually
+      // reports 'established' (or the tunnel probe answers) instead of
+      // assuming the tunnel works because the session was created.
+      final outcome = await _awaitPairingAck(expiresAt: expiresAt);
+
+      if (outcome == _PairingAckOutcome.established) {
+        // Session now live: reset the re-auth budget for any future
+        // reconnects this session may still need.
+        _pairingRetries = 0;
+        _sessionEstablished = true;
+
+        // NAT keep-alive for the LIVE tunnel (established only): tiny
+        // mux ABORT heartbeats every two minutes. See _connect for why
+        // dart:io cannot do TCP-layer SO_KEEPALIVE here.
+        _startKeepAlive();
+
+        final server = _proxyServer;
+
+        if (server == null || shutdownHappened()) {
+          await _shutdown();
+          return null;
+        }
+
+        return 'http://127.0.0.1:${server.port}';
+      }
+
+      if (outcome == _PairingAckOutcome.rejectedPermanent ||
+          outcome == _PairingAckOutcome.sessionDead) {
+        // device revoked / Premium lost / session expired: this session
+        // cannot ever pair — full cleanup including backend delete.
+        await _shutdown();
+        return null;
+      }
+
+      // rejectedReusable (pairing_timeout / pairing_failed) and
+      // ackTimeout (budget spent while still pending) share the reuse
+      // path: SAME session, fresh token, bounded retries.
+      if (canRetry && !shutdownHappened()) {
+        _pairingRetries = attempt;
+
+        final retryAfter = _lastRejectRetryAfterSeconds ?? 0;
+
+        var waitSeconds = retryAfter.clamp(0, _maxRetryAfterSeconds);
+
+        // Never wait past the session TTL either.
+        if (expiresAt != null) {
+          final remainingSeconds =
+              expiresAt.difference(DateTime.now().toUtc()).inSeconds;
+
+          if (remainingSeconds >= 0 && remainingSeconds < waitSeconds) {
+            waitSeconds = remainingSeconds;
+          }
+        }
+
+        if (waitSeconds > 0) {
+          await Future<void>.delayed(Duration(seconds: waitSeconds));
+        }
+
+        continue;
+      }
+
+      // Retries exhausted for this session (or a shutdown raced us):
+      // full cleanup deletes the orphan so the laptop stops discovering
+      // a dead entry.
       await _shutdown();
       return null;
     }
-
-    _relayFingerprint = relayFingerprint;
-
-    // 2. Mint the single-use phone token.
-    final tokenRes = await _postOnline(
-      token,
-      '/api/v1/relay/sessions/$_relaySessionId/token',
-      {'role': 'phone', 'device_id': phoneDeviceId},
-    );
-
-    if (tokenRes == null || tokenRes.statusCode != 200) {
-      return null;
-    }
-
-    final tokenData = jsonDecode(tokenRes.body) as Map<String, dynamic>;
-
-    final relayToken = tokenData['relay_token'] as String?;
-
-    if (relayToken == null || relayToken.isEmpty) {
-      return null;
-    }
-
-    // E2E tunnel key (same derivation as the laptop side). A missing
-    // or malformed key means we would ship plaintext again, so treat
-    // that exactly like a refused token.
-    final e2eKey = RelayE2e.decodeKey(tokenData['session_key']?.toString());
-
-    if (e2eKey == null) {
-      return null;
-    }
-
-    _e2eKey = e2eKey;
-
-    // 3. Connect + authenticate at the relay, 4. start the bridge.
-    final ok = await _connect(relayToken);
-    if (!ok) {
-      return null;
-    }
-
-    return 'http://127.0.0.1:${_proxyServer!.port}';
   }
 
   Future<String?> _findLaptopDeviceId(String token) async {
@@ -279,14 +533,16 @@ class RelayService {
     Map<String, dynamic> body,
   ) async {
     return _sendOnline(() async {
-      return http.post(
-        Uri.parse('${ApiService.onlineBaseUrl}$path'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-        body: jsonEncode(body),
-      ).timeout(const Duration(seconds: 15));
+      return http
+          .post(
+            Uri.parse('${ApiService.onlineBaseUrl}$path'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 15));
     });
   }
 
@@ -314,38 +570,53 @@ class RelayService {
   // ------------------------------------------------------------------
 
   Future<bool> _connect(String relayToken) async {
-    // Fail closed: without the backend-delivered pin there is no way
-    // to decide which certificate to trust.
+    // The pin is a FALLBACK, not a prerequisite (F-1, revised).
+    // Standard chain + hostname validation always runs first, and a
+    // CA-issued certificate connects on that alone - onBadCertificate
+    // is not even invoked. So the pin's only job is to admit a relay
+    // deployed with a self-signed certificate, and there it remains an
+    // exact, time-valid match or nothing.
+    //
+    // A missing pin therefore means "CA-validated only", NEVER "accept
+    // anything": an untrusted certificate with no pin returns false
+    // from the callback below and the handshake throws.
+    //
+    // This also removes a rotation trap: pinning a Let's Encrypt leaf
+    // meant every automatic renewal (60-90 days) silently broke pairing
+    // until RELAY_TLS_FINGERPRINT was updated and the backend restarted.
     final expectedFingerprint = _relayFingerprint;
-
-    if (expectedFingerprint == null) {
-      return false;
-    }
 
     final socket = await SecureSocket.connect(
       _relayHost!,
       _relayPort!,
       timeout: const Duration(seconds: 15),
-      // F-1: standard chain + hostname validation runs first; a
-      // CA-issued production certificate connects without this
-      // callback ever firing. When validation fails (self-signed
-      // relay cert), accept ONLY the exact certificate fingerprint
-      // delivered in the authenticated session response, and only
-      // while it is still time-valid. Mismatches and missing pins
-      // throw a HandshakeException here — never an implicit accept.
       onBadCertificate: (cert) =>
-          RelayTlsTrust.acceptBadCertificate(cert, expectedFingerprint),
+          relayTrustDecision(cert, expectedFingerprint),
     );
 
     _socket = socket;
 
+    // NAT keep-alive (P0 #4): silent idle connections die behind
+    // aggressive mobile NATs. dart:io does not expose SO_KEEPALIVE
+    // (SocketOption only knows tcpNoDelay), so the phone keeps the
+    // tunnel alive at the APPLICATION level instead: while a session is
+    // confirmed established, _keepAliveTimer sends a tiny mux ABORT
+    // envelope every _keepAliveInterval seconds — the laptop treats an
+    // ABORT for an unknown stream as a pure no-op (no local bridge, no
+    // response), so this is cheap traffic that refreshes NAT mappings
+    // without touching JCR1 framing or the E2E layer, and it makes no
+    // assumption about per-platform kernel keep-alive options.
     // MSG_AUTH {"relay_token": "..."}
     final authPayload = jsonEncode({'relay_token': relayToken});
     socket.add(_jcrFrame(0x03, utf8.encode(authPayload)));
 
     // The frames we send on this relay connection are all mine: the
     // socket writes are serialized by dart:io, no lock needed.
-    await _startProxy();
+    // (A pairing re-auth reuses the loopback proxy from the previous
+    // attempt — start a server only when there is none.)
+    if (_proxyServer == null) {
+      await _startProxy();
+    }
 
     // Pump incoming relay frames → mux → per-stream responses.
     _pumpIncoming(socket);
@@ -401,8 +672,8 @@ class RelayService {
     final buffer = BytesBuilder();
 
     final pathWithQuery = request.uri.toString();
-    buffer.add(utf8.encode(
-        '${request.method} /$pathWithQuery'.replaceFirst('//', '/')));
+    buffer.add(utf8
+        .encode('${request.method} /$pathWithQuery'.replaceFirst('//', '/')));
     buffer.add(utf8.encode(' HTTP/1.1\r\n'));
 
     // ForceConnection close: the laptop server answers per request and
@@ -435,8 +706,7 @@ class RelayService {
 
     final body = await _readBody(request);
 
-    buffer.add(utf8.encode(
-        'Content-Length: ${body.length}\r\n\r\n'));
+    buffer.add(utf8.encode('Content-Length: ${body.length}\r\n\r\n'));
     buffer.add(body);
 
     // Send request bytes as DATA (E2E-encrypted, relay fix #1), then
@@ -522,8 +792,8 @@ class RelayService {
         _framePending.addAll(chunk);
         _drainFrames();
       },
-      onError: (_) => _shutdown(),
-      onDone: () => _shutdown(),
+      onError: (_) => _teardownSocket(socket),
+      onDone: () => _teardownSocket(socket),
     );
   }
 
@@ -555,20 +825,90 @@ class RelayService {
 
       if (_framePending.length < total) return; // wait for more bytes
 
-      final payload =
-          Uint8List.fromList(_framePending.sublist(12, total));
+      final payload = Uint8List.fromList(_framePending.sublist(12, total));
       _framePending.removeRange(0, total);
 
       if (msgType == _msgTransport) {
         _drainMux(payload);
-      } else if (msgType == 0x04 /* CLOSE */ ||
-          msgType == 0x05 /* REJECT */) {
-        // Relay ended the session.
+      } else if (msgType == 0x04 /* CLOSE */) {
+        // Relay ended the session (shutdown / expiry / revocation).
         _shutdown();
+        return;
+      } else if (msgType == 0x05 /* REJECT */) {
+        // The relay refused THIS pairing attempt. The payload says why:
+        // pairing_timeout / pairing_failed mean the session is still
+        // perfectly valid (keep it for a re-auth); anything else
+        // (auth_failed / unauthorized / session_limit…) is terminal for
+        // the session and goes through the full teardown (backend
+        // DELETE included).
+        _recordReject(payload);
+
+        if (_isReusableRejectReason(_lastRejectReason)) {
+          _teardownSocket();
+        } else {
+          _shutdown();
+        }
+
         return;
       }
     }
   }
+
+  /// Parses a MSG_REJECT payload:
+  /// `{"reason": "...", "retry_after_seconds": n}`.
+  void _recordReject(Uint8List payload) {
+    try {
+      final data = jsonDecode(utf8.decode(payload));
+
+      if (data is Map) {
+        _lastRejectReason = data['reason']?.toString();
+
+        final retry = data['retry_after_seconds'];
+
+        if (retry is num && retry >= 0) {
+          _lastRejectRetryAfterSeconds = retry.toInt();
+        }
+      }
+    } catch (_) {
+      // Unparseable reject: conservatively NOT reusable.
+      _lastRejectReason ??= 'unknown';
+      _lastRejectRetryAfterSeconds ??= 0;
+    }
+  }
+
+  /// True when the phone should keep the same session after this
+  /// rejection and pair again (session-reuse policy).
+  static bool _isReusableRejectReason(String? reason) =>
+      reason == 'pairing_timeout' || reason == 'pairing_failed';
+
+  // ------------------------------------------------------------------
+  // Test seams (P0 #2/#3). These are pure, read-only views of the
+  // constants the pairing loop uses. They exist so the reuse / retry
+  // policy can be verified without standing up a relay socket; the
+  // production paths below keep using the private members directly.
+  // ------------------------------------------------------------------
+
+  /// Reusable-vs-permanent judgement for a parsed MSG_REJECT reason.
+  /// Only `pairing_timeout` and `pairing_failed` keep the session alive;
+  /// authorization refusals (Premium, revoked device, session limit,
+  /// account lock) are permanent and must never be retried.
+  @visibleForTesting
+  static bool isReusableRejectReason(String? reason) =>
+      _isReusableRejectReason(reason);
+
+  /// Total pairing attempts allowed on ONE session: the first attempt
+  /// plus at most three same-session re-auths.
+  @visibleForTesting
+  static int get maxPairingAttempts => _maxPairingAttempts;
+
+  /// How long one pairing-acknowledgement round waits for the laptop.
+  @visibleForTesting
+  static Duration get pairingAckBudget => _pairingAckBudget;
+
+  /// Upper bound applied to the relay's `retry_after_seconds`, so a
+  /// hostile or buggy value can never stall the pairing loop.
+  @visibleForTesting
+  static int get maxRetryAfterSeconds => _maxRetryAfterSeconds;
 
   /// Envelope bytes not yet consumed as complete mux envelopes
   /// (envelopes from the laptop can straddle frame boundaries).
@@ -590,14 +930,17 @@ class RelayService {
           (_muxPending[3] << 8) |
           _muxPending[4];
 
-      final data =
-          Uint8List.fromList(_muxPending.sublist(7, 7 + envLen));
+      final data = Uint8List.fromList(_muxPending.sublist(7, 7 + envLen));
       _muxPending.removeRange(0, 7 + envLen);
 
       final pending = _pendingStreams[streamId];
-      if (pending == null) continue;
+      if (pending == null) {
+        debugPrint('[RELAY] Received mux envelope for unknown stream $streamId (type=$type, len=$envLen)');
+        continue;
+      }
 
       if (type == _muxData) {
+        debugPrint('[RELAY] Received DATA for stream $streamId (encrypted len=${data.length})');
         // Unwrap the laptop's E2E payload (relay fix #1). Anything
         // that fails the integrity check kills the tunnel: the frames
         // we have seen can no longer be trusted.
@@ -605,15 +948,19 @@ class RelayService {
 
         try {
           plaintext = RelayE2e.decrypt(_e2eKey!, data);
-        } catch (_) {
+          debugPrint('[RELAY] Decrypted stream $streamId (plaintext len=${plaintext.length})');
+        } catch (e) {
+          debugPrint('[RELAY] E2E decrypt FAILED for stream $streamId: $e');
           _shutdown();
           return;
         }
 
         pending.feed(plaintext);
       } else if (type == _muxHalfClose) {
+        debugPrint('[RELAY] Received HALF_CLOSE for stream $streamId');
         pending.close();
       } else if (type == _muxAbort) {
+        debugPrint('[RELAY] Received ABORT for stream $streamId');
         pending.fail('stream aborted');
       }
     }
@@ -640,18 +987,336 @@ class RelayService {
       // splitting keeps one envelope per frame (the invariant the
       // laptop parses trivially) and a wrap bug can never silently
       // corrupt a stream again.
-      throw StateError(
-          'mux envelope too large: ${envelope.length}');
+      throw StateError('mux envelope too large: ${envelope.length}');
     }
 
     socket.add(_jcrFrame(_msgTransport, envelope));
   }
 
   // ------------------------------------------------------------------
+  // Pairing acknowledgement (P0 #3)
+  // ------------------------------------------------------------------
+
+  /// Compliance value only: a session we know about can never be
+  /// "established-unknown-to-the-backend".
+  static const String _statusEndpointUnavailable = '_statusEndpointUnavailable';
+
+  /// Polls the authoritative session status until the pairing is
+  /// confirmed — or the attempt budget (or the session TTL) is spent.
+  ///
+  /// Why: the phone used to hand API callers a "usable" remote base URL
+  /// the moment the session was created, even though the laptop only
+  /// joins 30 seconds later. This waits for the REAL pairing instead.
+  /// Never throws: transient poll errors just fall through to the next
+  /// poll until the budget is gone.
+  Future<_PairingAckOutcome> _awaitPairingAck({
+    required DateTime? expiresAt,
+  }) async {
+    final attemptDeadline = DateTime.now().toUtc().add(_pairingAckBudget);
+
+    var interval = _ackPollInterval;
+
+    // Old-backend compatibility: when the session-status endpoint 404s
+    // (deployed backend predates the additive endpoint), pair
+    // confirmation comes from probing the tunnel itself — ANY response
+    // through the loopback proxy proves the laptop bridged a request.
+    var useTunnelProbe = false;
+
+    while (true) {
+      // A REJECT may have arrived while we were sleeping/polling; its
+      // handler already tore the socket down.
+      final rejectedReason = _lastRejectReason;
+
+      if (rejectedReason != null) {
+        return _isReusableRejectReason(rejectedReason)
+            ? _PairingAckOutcome.rejectedReusable
+            : _PairingAckOutcome.rejectedPermanent;
+      }
+
+      if (_socket == null) {
+        // Transport vanished without a reject: same reuse path as a
+        // refused pairing.
+        return _PairingAckOutcome.transportLost;
+      }
+
+      var deadline = attemptDeadline;
+
+      if (expiresAt != null) {
+        final ttl = expiresAt.subtract(const Duration(seconds: 5));
+
+        if (ttl.isBefore(deadline)) {
+          deadline = ttl;
+        }
+      }
+
+      if (!DateTime.now().toUtc().isBefore(deadline)) {
+        return _PairingAckOutcome.ackTimeout;
+      }
+
+      if (useTunnelProbe) {
+        if (await _probeTunnel()) {
+          return _PairingAckOutcome.established;
+        }
+      } else {
+        final status = await _fetchSessionStatus();
+
+        // Race guard: a REJECT may have landed during the HTTP call.
+        final concurrent = _lastRejectReason;
+
+        if (concurrent != null) {
+          return _isReusableRejectReason(concurrent)
+              ? _PairingAckOutcome.rejectedReusable
+              : _PairingAckOutcome.rejectedPermanent;
+        }
+
+        final value = status?['status'] as String?;
+
+        if (value == 'established') {
+          return _PairingAckOutcome.established;
+        }
+
+        if (value == 'expired' || value == 'revoked') {
+          return _PairingAckOutcome.sessionDead;
+        }
+
+        if (value == _statusEndpointUnavailable) {
+          useTunnelProbe = true;
+          continue;
+        }
+
+        // 'pending' / unknown → keep polling until the budget ends.
+      }
+
+      await Future<void>.delayed(interval);
+
+      interval = interval * 1.25;
+
+      if (interval > _ackPollIntervalMax) {
+        interval = _ackPollIntervalMax;
+      }
+    }
+  }
+
+  /// Reads the authoritative session status from the additive,
+  /// owner-only endpoint. Returns null on TRANSIENT problems (network
+  /// hiccup, non-404 HTTP failures) so the caller keeps polling.
+  Future<Map<String, dynamic>?> _fetchSessionStatus() async {
+    final sessionId = _relaySessionId;
+
+    if (sessionId == null) {
+      return null;
+    }
+
+    final token = await OnlineService.getToken();
+
+    if (token == null || token.isEmpty) {
+      return null;
+    }
+
+    final res = await _getOnline(
+      token,
+      '/api/v1/relay/sessions/$sessionId',
+    );
+
+    if (res == null) {
+      return null;
+    }
+
+    if (res.statusCode == 404) {
+      // We KNOW the session exists (we created it in this block), so a
+      // 404 means the deployed backend predates the status endpoint.
+      return {'status': _statusEndpointUnavailable};
+    }
+
+    if (res.statusCode != 200) {
+      return null;
+    }
+
+    try {
+      final data = jsonDecode(res.body);
+
+      if (data is Map<String, dynamic>) {
+        return data;
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  /// Tunnel probe for deployments whose online backend predates the
+  /// status endpoint: one real request THROUGH the relay tunnel. Any
+  /// HTTP response — even an error status — proves phone → relay →
+  /// laptop → relay → phone works end to end, i.e. the pairing is real.
+  /// Uses `/api/v1/health`, which the laptop server serves.
+  Future<bool> _probeTunnel() async {
+    final server = _proxyServer;
+
+    if (server == null || _socket == null) {
+      return false;
+    }
+
+    final client = http.Client();
+
+    try {
+      await client
+          .get(Uri.parse('http://127.0.0.1:${server.port}/api/v1/health'))
+          .timeout(const Duration(seconds: 10));
+
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      try {
+        client.close();
+      } catch (_) {}
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Session/token plumbing for the reuse flow
+  // ------------------------------------------------------------------
+
+  /// Mints a fresh (`relay_token`, e2e key) pair for the CURRENT
+  /// session. Tokens are single-use and authorization is fully
+  /// backend-authoritative, so any non-200 here is permanent — the
+  /// caller must not blind-retry Premium/revocation failures.
+  Future<_RelayMint?> _mintPhoneToken(
+    String accountToken,
+    String phoneDeviceId,
+  ) async {
+    final sessionId = _relaySessionId;
+
+    if (sessionId == null) {
+      return null;
+    }
+
+    final tokenRes = await _postOnline(
+      accountToken,
+      '/api/v1/relay/sessions/$sessionId/token',
+      {'role': 'phone', 'device_id': phoneDeviceId},
+    );
+
+    if (tokenRes == null || tokenRes.statusCode != 200) {
+      return null;
+    }
+
+    final tokenData = jsonDecode(tokenRes.body) as Map<String, dynamic>;
+
+    final relayToken = tokenData['relay_token'] as String?;
+
+    if (relayToken == null || relayToken.isEmpty) {
+      return null;
+    }
+
+    // The session key is DERIVED from the session id, so a re-auth mint
+    // for the same session returns the same value.
+    final e2eKey = RelayE2e.decodeKey(tokenData['session_key']?.toString());
+
+    if (e2eKey == null) {
+      return null;
+    }
+
+    return _RelayMint(relayToken, e2eKey);
+  }
+
+  // ------------------------------------------------------------------
   // Teardown
   // ------------------------------------------------------------------
 
+  /// Starts the established-phase heartbeat. Callers invoke this ONLY
+  /// after the pairing ack confirmed the session.
+  void _startKeepAlive() {
+    _stopKeepAlive();
+
+    _keepAliveTimer = Timer.periodic(_keepAliveInterval, (_) {
+      final socket = _socket;
+
+      if (socket == null) {
+        _stopKeepAlive();
+        return;
+      }
+
+      try {
+        // Empty ABORT: the laptop pops an unknown stream id. Two cases
+        // and both harmless: paired → pure no-op bookkeeping; mid-pair-
+        // ing → dropped like every other transport frame. The point is
+        // the bytes MOVING through the tunnel, not what they mean.
+        _muxSend(socket, _keepAliveStreamId, _muxAbort, null);
+      } catch (_) {
+        // Any transport error is delivered by the socket listener.
+      }
+    });
+  }
+
+  void _stopKeepAlive() {
+    _keepAliveTimer?.cancel();
+    _keepAliveTimer = null;
+  }
+
+  /// Backends stamp timestamps as naive ISO-8601 UTC ("2026-01-02T03:
+  /// 04:05"). Dart would parse a zone-less stamp as DEVICE-LOCAL time,
+  /// skewing every TTL/freshness comparison on non-UTC devices. This
+  /// helper normalizes the stamp to real UTC.
+  static DateTime? parseBackendUtc(String? iso) {
+    if (iso == null || iso.isEmpty) {
+      return null;
+    }
+
+    var value = iso.trim();
+
+    if (value.isEmpty) {
+      return null;
+    }
+
+    final hasZone = value.endsWith('Z') ||
+        (value.length >= 6 &&
+            (value[value.length - 6] == '+' || value[value.length - 6] == '-'));
+
+    if (!hasZone) {
+      value = '${value}Z';
+    }
+
+    return DateTime.tryParse(value)?.toUtc();
+  }
+
+  /// Socket-only teardown for a RECOVERABLE pairing attempt (reuse
+  /// policy): the relay closed the connection while or after refusing
+  /// the pairing, but the SESSION stays valid server-side — session id,
+  /// relay address, TLS pin and the local proxy server all survive so
+  /// [._ensureLocked] can re-auth the SAME session. In-flight proxied
+  /// requests still get an immediate failure.
+  ///
+  /// Once the session was CONFIRMED established, a lost transport is
+  /// instead terminal (see [_sessionEstablished]) — this method
+  /// delegates to the full [_shutdown] in that case.
+  Future<void> _teardownSocket([Socket? socket]) async {
+    final target = socket ?? _socket;
+
+    if (target != null && identical(_socket, target)) {
+      _socket = null;
+    }
+
+    for (final pending in _pendingStreams.values) {
+      pending.fail('relay tunnel closed');
+    }
+    _pendingStreams.clear();
+
+    _framePending.clear();
+    _muxPending.clear();
+
+    if (_sessionEstablished) {
+      await _shutdown();
+      return;
+    }
+
+    try {
+      target?.destroy();
+    } catch (_) {}
+  }
+
   Future<void> _shutdown() async {
+    _generation++;
+
     final socket = _socket;
     _socket = null;
 
@@ -662,6 +1327,14 @@ class RelayService {
     _relayHost = null;
     _relayPort = null;
     _relayFingerprint = null;
+    _sessionEstablished = false;
+    _pairingRetries = 0;
+    _lastRejectReason = null;
+    _lastRejectRetryAfterSeconds = null;
+    _sessionExpiresAt = null;
+
+    _framePending.clear();
+    _muxPending.clear();
 
     for (final pending in _pendingStreams.values) {
       pending.fail('relay tunnel closed');
@@ -694,6 +1367,33 @@ class RelayService {
   }
 }
 
+/// Outcome of one pairing-acknowledgment attempt (status polling or
+/// tunnel probe).
+enum _PairingAckOutcome {
+  /// The backend reports the session as established (or the tunnel
+  /// proved itself end to end): pairing is real.
+  established,
+
+  /// The relay refused the pairing with a KEEP-SESSION reason
+  /// (pairing_timeout / pairing_failed): re-auth the same session.
+  rejectedReusable,
+
+  /// Permanent refusal (auth_failed / unauthorized / session_limit) or
+  /// the backend says expired/revoked: the session is spent.
+  rejectedPermanent,
+
+  /// Device/binding no longer valid: expired or revoked session.
+  sessionDead,
+
+  /// Budget elapsed while the backend still said 'pending': treat
+  /// exactly like a pairing timeout (same reuse path).
+  ackTimeout,
+
+  /// The relay connection vanished (EOF/socket error) without a
+  /// parsed reject: same reuse path when still unpaired.
+  transportLost,
+}
+
 /// Collects the laptop's HTTP response for one proxied request: the
 /// first DATA envelope carries the status line + headers, everything
 /// after the first blank line is body streamed until HALF_CLOSE.
@@ -710,6 +1410,7 @@ class _StreamCompleter {
   Stream<Uint8List> bodyStream() => _body.stream;
 
   void feed(Uint8List chunk) {
+    debugPrint('[RELAY] _StreamCompleter.feed streamId: chunk len=${chunk.length}, headDone=$_headDone');
     if (_headDone) {
       _body.add(chunk);
       return;
@@ -751,6 +1452,7 @@ class _StreamCompleter {
 
     _parsedHead = _ResponseHead(status, headers);
     _headDone = true;
+    debugPrint('[RELAY] _StreamCompleter parsed HEAD: status=$status, headers=$headers');
 
     if (rest.isNotEmpty) {
       _body.add(rest);
@@ -776,7 +1478,10 @@ class _StreamCompleter {
 
   static int? _findHeaderEnd(Uint8List raw) {
     for (var i = 0; i + 3 < raw.length; i++) {
-      if (raw[i] == 13 && raw[i + 1] == 10 && raw[i + 2] == 13 && raw[i + 3] == 10) {
+      if (raw[i] == 13 &&
+          raw[i + 1] == 10 &&
+          raw[i + 2] == 13 &&
+          raw[i + 3] == 10) {
         return i + 4;
       }
     }
@@ -789,4 +1494,13 @@ class _ResponseHead {
   final Map<String, List<String>> headers;
 
   _ResponseHead(this.status, this.headers);
+}
+
+/// One successful token mint for the CURRENT relay session: a fresh
+/// single-use relay token plus the (derived, stable) E2E traffic key.
+class _RelayMint {
+  final String relayToken;
+  final Uint8List e2eKey;
+
+  _RelayMint(this.relayToken, this.e2eKey);
 }

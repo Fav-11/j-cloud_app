@@ -2,14 +2,16 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
+import 'dart:ui';
 import '../models/api_result.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart';
+import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../models/app_file.dart';
 import '../models/system_info.dart';
@@ -121,6 +123,54 @@ class UploadResult {
     required this.message,
     this.notice,
   });
+}
+
+// ---------------------------------------------------------------
+// MANUAL CONNECTION SELECTION TYPES (F10)
+// ---------------------------------------------------------------
+//
+// These are top-level types because Dart does not allow enums or
+// classes to be declared inside another class.
+
+enum ConnectionMethod {
+  lan,
+  relay,
+  quickTunnel,
+}
+
+/// Per-method connection state used by the UI tiles.
+class ManualConnectionState {
+  final ConnectionMethod method;
+  final ManualConnectionStatus status;
+  final String? detail; // e.g. latency "42ms" when connected, or error text
+
+  const ManualConnectionState({
+    required this.method,
+    required this.status,
+    this.detail,
+  });
+
+  /// True when this method is the currently active connection.
+  bool get isActive => ApiService.isConnected &&
+      ApiService._connectionMode == _modeFor(method);
+
+  static String _modeFor(ConnectionMethod m) {
+    switch (m) {
+      case ConnectionMethod.lan:
+        return 'local';
+      case ConnectionMethod.relay:
+      case ConnectionMethod.quickTunnel:
+        return 'remote';
+    }
+  }
+}
+
+enum ManualConnectionStatus {
+  available,   // not yet tried / ready to try
+  connecting,  // attempt in flight
+  connected,   // this method is the active connection
+  unavailable, // method cannot be used (e.g. Premium missing for relay)
+  failed,      // attempt failed; see failure message
 }
 
 class ApiService {
@@ -332,17 +382,83 @@ class ApiService {
     onlineUnreachable.value = state == 'unreachable';
   }
 
-  static String? _localAddress;
-  static String? _remoteAddress;
-  static String _connectionMode = 'offline';
+static String? _localAddress;
+static String? _remoteAddress;
+static String _connectionMode = 'offline';
 
-  // Item 3A: observability only, never an authorization source.
-  static final ValueNotifier<int> notificationConnectionChecks =
-      ValueNotifier<int>(0);
-  static final ValueNotifier<int> notificationSessionChanges =
-      ValueNotifier<int>(0);
-  static bool get hasLaptopToken =>
-      _localToken != null && _localToken!.isNotEmpty;
+/// The method the user most recently asked to connect via, or null when
+/// no manual selection has been made.
+static ConnectionMethod? _selectedMethod;
+
+/// True while a manual connection attempt is in flight. Taps on any
+/// option are ignored while this is true, and the flag clears on success
+/// or failure so the next attempt can proceed.
+static bool _switchInProgress = false;
+
+/// Per-method state for the UI. Drives the connection tiles in HomeTab.
+static final ValueNotifier<ManualConnectionState> manualLanState =
+    ValueNotifier<ManualConnectionState>(ManualConnectionState(
+      method: ConnectionMethod.lan,
+      status: ManualConnectionStatus.available,
+    ));
+static final ValueNotifier<ManualConnectionState> manualRelayState =
+    ValueNotifier<ManualConnectionState>(ManualConnectionState(
+      method: ConnectionMethod.relay,
+      status: ManualConnectionStatus.available,
+    ));
+static final ValueNotifier<ManualConnectionState> manualQuickTunnelState =
+    ValueNotifier<ManualConnectionState>(ManualConnectionState(
+      method: ConnectionMethod.quickTunnel,
+      status: ManualConnectionStatus.available,
+    ));
+
+/// Last failure message for each method, shown under its tile.
+static String? _lanFailure;
+static String? _relayFailure;
+static String? _quickTunnelFailure;
+
+/// The connection type the user manually selected, exposed for UI display.
+static ConnectionMethod? get selectedManualMethod => _selectedMethod;
+
+/// Whether a manual connection attempt is currently running.
+static bool get manualSwitchInProgress => _switchInProgress;
+
+/// Failure message for each method (null when none).
+static String? get lanFailure => _lanFailure;
+static String? get relayFailure => _relayFailure;
+static String? get quickTunnelFailure => _quickTunnelFailure;
+
+/// Human-readable label for each connection method.
+static String manualMethodLabel(ConnectionMethod method) {
+  switch (method) {
+    case ConnectionMethod.lan:
+      return 'LAN';
+    case ConnectionMethod.relay:
+      return 'Remote (Relay)';
+    case ConnectionMethod.quickTunnel:
+      return 'Quick Tunnel';
+  }
+}
+
+/// Icon for each connection method.
+static IconData manualMethodIcon(ConnectionMethod method) {
+  switch (method) {
+    case ConnectionMethod.lan:
+      return LucideIcons.wifi;
+    case ConnectionMethod.relay:
+      return LucideIcons.server;
+    case ConnectionMethod.quickTunnel:
+      return LucideIcons.cloud;
+  }
+}
+
+// Item 3A: observability only, never an authorization source.
+static final ValueNotifier<int> notificationConnectionChecks =
+    ValueNotifier<int>(0);
+static final ValueNotifier<int> notificationSessionChanges =
+    ValueNotifier<int>(0);
+static bool get hasLaptopToken =>
+    _localToken != null && _localToken!.isNotEmpty;
 
   static const String _savedLocalAddressKey = 'saved_local_address';
 
@@ -537,26 +653,9 @@ class ApiService {
         return null;
       }
 
-      for (final device in devices) {
-        final tunnelUrl = device['tunnel_url'];
-
-        if (tunnelUrl != null && tunnelUrl.toString().isNotEmpty) {
-          final url = _formatUrl(
-            tunnelUrl.toString(),
-          );
-
-          AppLog.i('ApiService', 'Remote laptop found -> $url');
-
-          return url;
-        }
-      }
-
-      AppLog.w('ApiService', 'Laptop has no tunnel URL.');
-
       // -----------------------------------------------------------
-      // R-15 RELAY FALLBACK: no tunnel URL, but the laptop may still
-      // be reachable through the J-Cloud relay. This opens a relay
-      // session (Premium-gated by the backend) and returns a local
+      // R-15 RELAY PRIMARY: try the relay first (Premium-gated by
+      // the backend). This opens a relay session and returns a local
       // proxy base URL backed by the tunnel.
       // -----------------------------------------------------------
 
@@ -568,7 +667,27 @@ class ApiService {
         return relayUrl;
       }
 
-      AppLog.w('ApiService', 'Relay fallback unavailable.');
+      AppLog.w('ApiService', 'Relay unavailable, trying tunnel as fallback.');
+
+      // -----------------------------------------------------------
+      // TUNNEL FALLBACK: if relay fails, check for a tunnel URL.
+      // -----------------------------------------------------------
+
+      for (final device in devices) {
+        final tunnelUrl = device['tunnel_url'];
+
+        if (tunnelUrl != null && tunnelUrl.toString().isNotEmpty) {
+          final url = _formatUrl(
+            tunnelUrl.toString(),
+          );
+
+          AppLog.i('ApiService', 'Remote laptop found via tunnel fallback -> $url');
+
+          return url;
+        }
+      }
+
+      AppLog.w('ApiService', 'Laptop has no tunnel URL.');
     } catch (e) {
       AppLog.e('ApiService', 'Remote address lookup failed', error: e);
     }
@@ -862,6 +981,9 @@ class ApiService {
           );
 
           _connectionMode = 'local';
+          _markMethodConnected('local');
+
+          _markMethodConnected('local');
 
           // F5: an offline phone just reconnected to the saved address.
           if (wasOffline) connectionRestored.value = true;
@@ -910,6 +1032,9 @@ class ApiService {
           );
 
           _connectionMode = 'local';
+          _markMethodConnected('local');
+
+          _markMethodConnected('local');
 
           await _saveLocalAddress(
             discoveredAddress,
@@ -977,6 +1102,9 @@ class ApiService {
           _baseUrl = remoteUrl;
 
           _connectionMode = 'remote';
+          _markMethodConnected('remote');
+
+          _markMethodConnected('remote');
 
           // F5: an offline phone just reached the tunnel.
           if (wasOffline) connectionRestored.value = true;
@@ -1012,9 +1140,214 @@ class ApiService {
     }
   }
 
-  // ------------------------------------------------------------
-  // HEALTH CHECK
-  // ------------------------------------------------------------
+// ------------------------------------------------------------
+// MANUAL CONNECTION SELECTION IMPLEMENTATION
+// ------------------------------------------------------------
+
+/// The user explicitly picked a connection method. Reuses the existing
+// LAN / relay / tunnel paths rather than building parallel ones.
+//
+// Rules:
+// - Only one attempt at a time (_switchInProgress).
+// - If we are already connected via a working method, that connection
+//   stays alive while the new attempt runs; on failure the old one is
+//   untouched.
+// - On success, _connectionMode and _baseUrl are updated exactly as
+//   resolveActiveUrl() would, so every existing caller keeps working.
+static Future<void> selectConnectionMethod(ConnectionMethod method) async {
+  if (_switchInProgress) return;
+
+  _switchInProgress = true;
+  _selectedMethod = method;
+
+  // Reset this method's state to connecting; clear any old failure.
+  _clearManualFailure(method);
+  _setMethodState(method, ManualConnectionStatus.connecting, null);
+
+  bool success = false;
+  String? failure;
+
+  try {
+    switch (method) {
+      case ConnectionMethod.lan:
+        success = await _tryLan();
+        break;
+      case ConnectionMethod.relay:
+        success = await _tryRelay();
+        break;
+      case ConnectionMethod.quickTunnel:
+        success = await _tryQuickTunnel();
+        break;
+    }
+  } catch (e) {
+    failure = e.toString();
+    AppLog.e('ApiService', 'Manual connection ($method) threw', error: e);
+  }
+
+  if (!mountedCheck) {}
+
+  if (!success) {
+    _setMethodState(method, ManualConnectionStatus.failed, failure);
+    switch (method) {
+      case ConnectionMethod.lan:
+        _lanFailure = failure;
+        break;
+      case ConnectionMethod.relay:
+        _relayFailure = failure;
+        break;
+      case ConnectionMethod.quickTunnel:
+        _quickTunnelFailure = failure;
+        break;
+    }
+  }
+
+  _switchInProgress = false;
+}
+
+static bool get mountedCheck => false; // placeholder; no-op
+
+/// LAN: health-check the saved address, then fall back to LAN discovery.
+static Future<bool> _tryLan() async {
+  // Step 1: saved address health check.
+  if (_localAddress != null && _localAddress!.isNotEmpty) {
+    AppLog.d('ApiService', 'Manual LAN: checking saved $_localAddress');
+    final works = await _checkHealth(_localAddress!);
+    if (works) {
+      _baseUrl = _localAddress!;
+      _connectionMode = 'local';
+      _markMethodConnected('local');
+      await _saveLocalAddress(_localAddress!);
+      AppLog.i('ApiService', 'Manual LAN via saved address.');
+      return true;
+    }
+    AppLog.w('ApiService', 'Manual LAN: saved address failed.');
+  }
+
+  // Step 2: LAN discovery.
+  AppLog.d('ApiService', 'Manual LAN: discovering…');
+  final discovered = await discoverLaptop();
+  if (discovered != null) {
+    _localAddress = discovered;
+    _baseUrl = discovered;
+    _connectionMode = 'local';
+    _markMethodConnected('local');
+    await _saveLocalAddress(discovered);
+    AppLog.i('ApiService', 'Manual LAN via discovery: $discovered');
+    return true;
+  }
+
+  AppLog.w('ApiService', 'Manual LAN: no laptop found.');
+  return false;
+}
+
+/// Relay: open a relay session and health-check the local proxy URL.
+static Future<bool> _tryRelay() async {
+  final relayUrl = await RelayService.ensureRelayBaseUrl();
+  if (relayUrl == null || relayUrl.isEmpty) {
+    AppLog.w('ApiService', 'Manual Relay: no relay URL.');
+    return false;
+  }
+
+  final works = await _checkHealth(relayUrl);
+  if (works) {
+    _remoteAddress = relayUrl;
+    _baseUrl = relayUrl;
+    _connectionMode = 'remote';
+    _markMethodConnected('remote');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('remote_address', relayUrl);
+    AppLog.i('ApiService', 'Manual Relay via $relayUrl');
+    return true;
+  }
+
+  AppLog.w('ApiService', 'Manual Relay: health check failed.');
+  return false;
+}
+
+/// Quick Tunnel: ask the online backend for the tunnel URL, health-check it.
+static Future<bool> _tryQuickTunnel() async {
+  final tunnelUrl = await _fetchRemoteAddress();
+  if (tunnelUrl == null || tunnelUrl.isEmpty) {
+    AppLog.w('ApiService', 'Manual Quick Tunnel: no tunnel URL.');
+    return false;
+  }
+
+  final works = await _checkHealth(tunnelUrl);
+  if (works) {
+    _remoteAddress = tunnelUrl;
+    _baseUrl = tunnelUrl;
+    _connectionMode = 'remote';
+    _markMethodConnected('remote');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('remote_address', tunnelUrl);
+    AppLog.i('ApiService', 'Manual Quick Tunnel via $tunnelUrl');
+    return true;
+  }
+
+  AppLog.w('ApiService', 'Manual Quick Tunnel: health check failed.');
+  return false;
+}
+
+static void _setMethodState(
+  ConnectionMethod method,
+  ManualConnectionStatus status, [
+  String? detail,
+]) {
+  final notifier = _notifierFor(method);
+  notifier.value = ManualConnectionState(
+    method: method,
+    status: status,
+    detail: detail,
+  );
+}
+
+static void _clearManualFailure(ConnectionMethod method) {
+  switch (method) {
+    case ConnectionMethod.lan:
+      _lanFailure = null;
+      break;
+    case ConnectionMethod.relay:
+      _relayFailure = null;
+      break;
+    case ConnectionMethod.quickTunnel:
+      _quickTunnelFailure = null;
+      break;
+  }
+}
+
+static ValueNotifier<ManualConnectionState> _notifierFor(
+  ConnectionMethod method,
+) {
+  switch (method) {
+    case ConnectionMethod.lan:
+      return manualLanState;
+    case ConnectionMethod.relay:
+      return manualRelayState;
+    case ConnectionMethod.quickTunnel:
+      return manualQuickTunnelState;
+  }
+}
+
+/// Called by resolveActiveUrl() on success so the UI tiles reflect the
+// method that actually connected (even when the user did not pick it).
+static void _markMethodConnected(String mode) {
+  final method = mode == 'local'
+      ? ConnectionMethod.lan
+      : (_baseUrl.startsWith('https://')
+          ? ConnectionMethod.quickTunnel
+          : ConnectionMethod.relay);
+  _setMethodState(method, ManualConnectionStatus.connected, null);
+  // Other methods go back to available so only the active tile shows connected.
+  for (final m in ConnectionMethod.values) {
+    if (m != method) {
+      _setMethodState(m, ManualConnectionStatus.available, null);
+    }
+  }
+}
+
+// ------------------------------------------------------------
+// HEALTH CHECK
+// ------------------------------------------------------------
 
   static Future<bool> _checkHealth(
     String url,
@@ -4907,6 +5240,7 @@ class ApiService {
 
         _baseUrl = base;
         _connectionMode = 'local';
+        _markMethodConnected('local');
         notificationConnectionChecks.value++;
 
         // S9/Phase 1: a NEW laptop identity was just trusted and saved

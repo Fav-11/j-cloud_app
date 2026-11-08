@@ -11,20 +11,27 @@
 //
 // Connection rule (fail closed):
 //
-//   * No usable fingerprint in the session response → the relay
-//     connection is refused entirely. The app must never fall back to
-//     accepting arbitrary certificates.
-//   * Standard chain + hostname validation passes (CA-issued cert) →
-//     the connection proceeds without invoking the pin.
+//   * Standard chain + hostname validation passes (CA-issued cert, the
+//     Let's Encrypt production relay) → the connection proceeds without
+//     the pin ever being consulted. A missing fingerprint is fine here.
 //   * Validation fails (self-signed cert) → the certificate is
 //     accepted only when its SHA-256 equals the expected fingerprint
 //     AND it is still inside its validity window. Expired certificates
 //     are rejected even with a matching pin.
+//   * Validation fails AND no usable fingerprint → refused. The app
+//     never falls back to accepting arbitrary certificates, so a
+//     missing pin still fails closed on an untrusted certificate.
 //
-// Certificate rotation is an explicit trusted update: ops replaces the
-// relay certificate and updates RELAY_TLS_FINGERPRINT on the backend;
-// the next session creation delivers the new pin. There is no
-// client-side trust store and no silent re-pinning.
+// The pin is therefore a FALLBACK for self-signed deployments, not a
+// prerequisite. Requiring it unconditionally made a CA-issued relay
+// unpairable (every session was created and immediately abandoned),
+// and pinned a Let's Encrypt leaf that rotates every 60-90 days.
+//
+// Rotation of a SELF-SIGNED certificate is still an explicit trusted
+// update: ops replaces the certificate and updates
+// RELAY_TLS_FINGERPRINT on the backend; the next session creation
+// delivers the new pin. No client-side trust store, no silent
+// re-pinning. CA-issued certificates need no pin rotation at all.
 
 import 'dart:io';
 
@@ -63,7 +70,8 @@ class RelayTlsTrust {
   /// fine; it is normalized here). Standard TLS validation has already
   /// failed when this runs, so the ONLY way through is an exact,
   /// time-valid fingerprint match. A missing or malformed pin rejects
-  /// everything.
+  /// everything — which is what keeps a CA-validated deployment safe
+  /// without a pin: this callback is the only fallback path.
   static bool acceptBadCertificate(
     X509Certificate cert,
     String? expectedFingerprint,

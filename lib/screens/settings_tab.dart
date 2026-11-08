@@ -1,6 +1,7 @@
 // lib/screens/settings_tab.dart
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../services/api_service.dart';
 import '../services/cloud/google_drive_service.dart';
 import '../services/download_location_service.dart';
@@ -13,6 +14,7 @@ import '../widgets/restart_laptop_server_tile.dart';
 import 'subscription_screen.dart';
 import 'allowed_folders_screen.dart';
 import 'devices_screen.dart';
+import 'pairing_screen.dart';
 import 'connected_accounts_screen.dart';
 import 'notification_settings_screen.dart';
 import 'delete_account_dialog.dart';
@@ -77,7 +79,11 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Future<void> _loadDownloadLocation() async {
+    // ignore: avoid_print
+    print('DIAG _loadDownloadLocation start');
     final location = await DownloadLocationService.current();
+    // ignore: avoid_print
+    print('DIAG _loadDownloadLocation done');
     if (!mounted) return;
     setState(() => _downloadLocation = location);
   }
@@ -113,9 +119,13 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Future<void> _loadProfile() async {
+    // ignore: avoid_print
+    print('DIAG _loadProfile start');
     setState(() => _isLoading = true);
 
     final result = await OnlineService.fetchProfileResult();
+    // ignore: avoid_print
+    print('DIAG _loadProfile got result');
 
     // Guard against the widget being disposed while the request was in
     // flight (e.g. a session expiry redirecting to login, or the shell
@@ -236,13 +246,16 @@ class _SettingsTabState extends State<SettingsTab> {
 
     try {
       final google = await GoogleDriveService.instance.signInIdToken();
-      final result = await ApiService.setPasswordResult(google.idToken, password);
+      final result =
+          await ApiService.setPasswordResult(google.idToken, password);
       ok = result.isSuccess;
       message = ok
           ? 'Password set. You can now also sign in with your email and password.'
-          : (result.failure?.message ?? 'Could not set the password. Try again.');
+          : (result.failure?.message ??
+              'Could not set the password. Try again.');
     } on GoogleDriveException catch (e) {
-      message = e.cancelled ? 'Cancelled. Your password was not set.' : e.message;
+      message =
+          e.cancelled ? 'Cancelled. Your password was not set.' : e.message;
     }
 
     if (!mounted) return;
@@ -325,10 +338,12 @@ class _SettingsTabState extends State<SettingsTab> {
 
     final messenger = ScaffoldMessenger.of(context);
     if (result) {
-      AppSnackBar.success(messenger, 'Your account has been permanently deleted.');
+      AppSnackBar.success(
+          messenger, 'Your account has been permanently deleted.');
       _loadProfile();
     } else {
-      AppSnackBar.error(messenger, 'Could not delete your account. Please try again.');
+      AppSnackBar.error(
+          messenger, 'Could not delete your account. Please try again.');
     }
   }
 
@@ -344,39 +359,40 @@ class _SettingsTabState extends State<SettingsTab> {
           side: BorderSide(color: AppColors.divider),
         ),
         child: ListTile(
-        leading: Icon(
-          isVerified ? LucideIcons.badgeCheck : LucideIcons.mailCheck,
-          color: isVerified ? AppColors.success : AppColors.accent,
-        ),
-        title: Text(
-          isVerified ? 'Email verified' : 'Verify email address',
-          style: const TextStyle(color: AppColors.textPrimary),
-        ),
-        subtitle: Text(
-          isVerified
-              ? 'Your account email has been confirmed.'
-              : 'Confirm your account email with Google.',
-          style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
-        ),
-        trailing: isVerified
-            ? const Icon(LucideIcons.check, color: AppColors.success)
-            : _isVerifyingEmail
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.accent,
+          leading: Icon(
+            isVerified ? LucideIcons.badgeCheck : LucideIcons.mailCheck,
+            color: isVerified ? AppColors.success : AppColors.accent,
+          ),
+          title: Text(
+            isVerified ? 'Email verified' : 'Verify email address',
+            style: const TextStyle(color: AppColors.textPrimary),
+          ),
+          subtitle: Text(
+            isVerified
+                ? 'Your account email has been confirmed.'
+                : 'Confirm your account email with Google.',
+            style:
+                const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+          ),
+          trailing: isVerified
+              ? const Icon(LucideIcons.check, color: AppColors.success)
+              : _isVerifyingEmail
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.accent,
+                      ),
+                    )
+                  : const Icon(
+                      LucideIcons.chevronRight,
+                      color: AppColors.textSecondary,
                     ),
-                  )
-                : const Icon(
-                    LucideIcons.chevronRight,
-                    color: AppColors.textSecondary,
-                  ),
-        onTap: isVerified || _isVerifyingEmail ? null : _verifyEmail,
+          onTap: isVerified || _isVerifyingEmail ? null : _verifyEmail,
+        ),
       ),
-    ),
-  );
+    );
   }
 
   Widget _buildSetPasswordTile() {
@@ -391,30 +407,31 @@ class _SettingsTabState extends State<SettingsTab> {
           side: BorderSide(color: AppColors.divider),
         ),
         child: ListTile(
-        leading: const Icon(LucideIcons.keyRound, color: AppColors.accent),
-        title: const Text(
-          'Set a password',
-          style: TextStyle(color: AppColors.textPrimary),
+          leading: const Icon(LucideIcons.keyRound, color: AppColors.accent),
+          title: const Text(
+            'Set a password',
+            style: TextStyle(color: AppColors.textPrimary),
+          ),
+          subtitle: const Text(
+            'You sign in with Google. Add a password to also sign in with '
+            'your email.',
+            style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+          ),
+          trailing: _isSettingPassword
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppColors.accent,
+                  ),
+                )
+              : const Icon(LucideIcons.chevronRight,
+                  color: AppColors.textSecondary),
+          onTap: _isSettingPassword ? null : _setPassword,
         ),
-        subtitle: const Text(
-          'You sign in with Google. Add a password to also sign in with '
-          'your email.',
-          style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
-        ),
-        trailing: _isSettingPassword
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: AppColors.accent,
-                ),
-              )
-            : const Icon(LucideIcons.chevronRight, color: AppColors.textSecondary),
-        onTap: _isSettingPassword ? null : _setPassword,
       ),
-    ),
-  );
+    );
   }
 
   /// Reads the plan name out of the subscription payload.
@@ -687,39 +704,47 @@ class _SettingsTabState extends State<SettingsTab> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Row(
-                            children: [
-                              const CircleAvatar(
-                                backgroundColor: AppColors.accent,
-                                radius: 20,
-                                child: Icon(LucideIcons.user, color: Colors.black),
-                              ),
-                              const SizedBox(width: AppSpacing.md),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    user?['username']
-                                            ?.toString()
-                                            .toUpperCase() ??
-                                        'NOT LOGGED IN',
-                                    style: const TextStyle(
-                                      color: AppColors.textPrimary,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 15,
-                                    ),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                const CircleAvatar(
+                                  backgroundColor: AppColors.accent,
+                                  radius: 20,
+                                  child: Icon(LucideIcons.user,
+                                      color: Colors.black),
+                                ),
+                                const SizedBox(width: AppSpacing.md),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        user?['username']
+                                                ?.toString()
+                                                .toUpperCase() ??
+                                            'NOT LOGGED IN',
+                                        style: const TextStyle(
+                                          color: AppColors.textPrimary,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 15,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      Text(
+                                        user?['email'] ??
+                                            'Tap to log in or register',
+                                        style: const TextStyle(
+                                          color: AppColors.textSecondary,
+                                          fontSize: 12,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
                                   ),
-                                  Text(
-                                    user?['email'] ??
-                                        'Tap to log in or register',
-                                    style: const TextStyle(
-                                      color: AppColors.textSecondary,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
+                                ),
+                              ],
+                            ),
                           ),
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -771,7 +796,6 @@ class _SettingsTabState extends State<SettingsTab> {
                             ),
                           ElevatedButton(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.surfaceHighlight,
                               foregroundColor: AppColors.textPrimary,
                             ),
                             onPressed: () {
@@ -784,11 +808,13 @@ class _SettingsTabState extends State<SettingsTab> {
                           ),
                           if (user != null)
                             TextButton.icon(
-                              onPressed: _isDeletingAccount ? null : _showDeleteAccountDialog,
+                              onPressed: _isDeletingAccount
+                                  ? null
+                                  : _showDeleteAccountDialog,
                               icon: const Icon(LucideIcons.trash2,
-                                  color: AppColors.danger, size: 18),
+                                  color: Colors.redAccent, size: 18),
                               label: const Text('Delete Account',
-                                  style: TextStyle(color: AppColors.danger)),
+                                  style: TextStyle(color: Colors.redAccent)),
                             ),
                         ],
                       )
@@ -805,9 +831,11 @@ class _SettingsTabState extends State<SettingsTab> {
                 const SizedBox(height: AppSpacing.xxl),
 
                 ListTile(
-                  leading: const Icon(LucideIcons.bell, color: AppColors.accent),
+                  leading:
+                      const Icon(LucideIcons.bell, color: AppColors.accent),
                   title: const Text('Notifications'),
-                  subtitle: const Text('Transfer completion and laptop connection alerts'),
+                  subtitle: const Text(
+                      'Transfer completion and laptop connection alerts'),
                   trailing: const Icon(LucideIcons.chevronRight,
                       color: AppColors.textSecondary),
                   onTap: () {
@@ -837,7 +865,8 @@ class _SettingsTabState extends State<SettingsTab> {
                     side: BorderSide(color: AppColors.divider),
                   ),
                   child: ListTile(
-                    leading: const Icon(LucideIcons.server, color: AppColors.accent),
+                    leading:
+                        const Icon(LucideIcons.server, color: AppColors.accent),
                     title: const Text('Local Server Address',
                         style: TextStyle(color: AppColors.textPrimary)),
                     subtitle: Text(serverIp,
@@ -905,9 +934,8 @@ class _SettingsTabState extends State<SettingsTab> {
                           LucideIcons.chevronRight,
                           color: AppColors.textSecondary,
                         ),
-                  onTap: _isChoosingDownloadFolder
-                      ? null
-                      : _chooseDownloadFolder,
+                  onTap:
+                      _isChoosingDownloadFolder ? null : _chooseDownloadFolder,
                 ),
                 ListTile(
                   leading: const Icon(
@@ -966,6 +994,106 @@ class _SettingsTabState extends State<SettingsTab> {
                     );
                   },
                 ),
+                // Device pairing: manual entry point, independent of the pairing banner.
+                ListTile(
+                  leading:
+                      const Icon(LucideIcons.link, color: AppColors.accent),
+                  title: const Text(
+                    'Pair a Device',
+                    style: TextStyle(color: AppColors.textPrimary),
+                  ),
+                  subtitle: const Text(
+                    'Pair or reconnect your phone to a laptop.',
+                    style:
+                        TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                  ),
+                  trailing: const Icon(LucideIcons.chevronRight,
+                      color: AppColors.textSecondary),
+                  onTap: () {
+                    Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => const PairDeviceScreen(),
+                    ));
+                  },
+                ),
+                const SizedBox(height: AppSpacing.md),
+
+                // Terms of Service & Privacy Policy
+                ListTile(
+                  leading:
+                      const Icon(LucideIcons.fileText, color: AppColors.accent),
+                  title: const Text(
+                    'Terms of Service & Privacy Policy',
+                    style: TextStyle(color: AppColors.textPrimary),
+                  ),
+                  subtitle: const Text(
+                    'View J-Cloud legal documents on the official website.',
+                    style:
+                        TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                  ),
+                  trailing: const Icon(LucideIcons.chevronRight,
+                      color: AppColors.textSecondary),
+                  onTap: () async {
+                    final uri =
+                        Uri.parse('https://jcloudweb.jtechcloud.workers.dev');
+                    try {
+                      if (await canLaunchUrl(uri)) {
+                        await launchUrl(uri,
+                            mode: LaunchMode.externalApplication);
+                      } else {
+                        AppSnackBar.error(
+                          ScaffoldMessenger.of(context),
+                          'Could not open the J-Cloud website. Try again later.',
+                        );
+                      }
+                    } catch (_) {
+                      AppSnackBar.error(
+                        ScaffoldMessenger.of(context),
+                        'Could not open the J-Cloud website. Try again later.',
+                      );
+                    }
+                  },
+                ),
+                const SizedBox(height: AppSpacing.md),
+
+                // Download Windows Server
+                ListTile(
+                  leading:
+                      const Icon(LucideIcons.download, color: AppColors.accent),
+                  title: const Text(
+                    'Download Windows Server',
+                    style: TextStyle(color: AppColors.textPrimary),
+                  ),
+                  subtitle: const Text(
+                    'Download the J-Cloud laptop server for Windows.',
+                    style:
+                        TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                  ),
+                  trailing: const Icon(LucideIcons.chevronRight,
+                      color: AppColors.textSecondary),
+                  onTap: () async {
+                    final uri = Uri.parse(
+                      'https://jcloudweb.jtechcloud.workers.dev/download',
+                    );
+                    try {
+                      if (await canLaunchUrl(uri)) {
+                        await launchUrl(uri,
+                            mode: LaunchMode.externalApplication);
+                      } else {
+                        AppSnackBar.error(
+                          ScaffoldMessenger.of(context),
+                          'Could not open the download page. Try again later.',
+                        );
+                      }
+                    } catch (_) {
+                      AppSnackBar.error(
+                        ScaffoldMessenger.of(context),
+                        'Could not open the download page. Try again later.',
+                      );
+                    }
+                  },
+                ),
+                const SizedBox(height: AppSpacing.xxl),
+
                 // F6: lid choice and Wake-on-LAN.
                 const SizedBox(height: AppSpacing.xxl),
                 const _LaptopPowerSection(),
@@ -1119,12 +1247,10 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
 
   static const Map<String, String> _lidDetails = <String, String>{
     'windows_default': 'Closing the lid does what Windows had before.',
-    'plugged_in':
-        'Closing the lid keeps My Cloud running while charging. '
-            'On battery, Windows decides.',
-    'always':
-        'Closing the lid keeps My Cloud running, even on battery. '
-            'Uses more battery. Do not put the laptop in a bag while on.',
+    'plugged_in': 'Closing the lid keeps My Cloud running while charging. '
+        'On battery, Windows decides.',
+    'always': 'Closing the lid keeps My Cloud running, even on battery. '
+        'Uses more battery. Do not put the laptop in a bag while on.',
   };
 
   @override
@@ -1176,6 +1302,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
             SimpleDialogOption(
               onPressed: () => Navigator.of(context).pop(mode),
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(
@@ -1186,7 +1313,8 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
                     size: 20,
                   ),
                   const SizedBox(width: AppSpacing.md),
-                  Expanded(
+                  Flexible(
+                    fit: FlexFit.loose,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -1311,8 +1439,8 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
       children.add(
         _card(
           ListTile(
-            leading: const Icon(LucideIcons.power,
-                color: AppColors.textSecondary),
+            leading:
+                const Icon(LucideIcons.power, color: AppColors.textSecondary),
             title: Text(
               _error!,
               style: const TextStyle(
@@ -1334,8 +1462,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
       children.add(
         _card(
           ListTile(
-            leading: const Icon(LucideIcons.laptop,
-                color: AppColors.accent),
+            leading: const Icon(LucideIcons.laptop, color: AppColors.accent),
             title: const Text(
               'When the lid is closed',
               style: TextStyle(color: AppColors.textPrimary),
@@ -1385,7 +1512,8 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
               ),
             ),
             trailing: IconButton(
-              icon: const Icon(LucideIcons.refreshCw, color: AppColors.textSecondary),
+              icon: const Icon(LucideIcons.refreshCw,
+                  color: AppColors.textSecondary),
               tooltip: 'Check again',
               onPressed: () => _load(refresh: true),
             ),

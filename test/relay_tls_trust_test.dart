@@ -14,10 +14,10 @@
 // fingerprints below are the SHA-256 of each certificate's DER bytes
 // (printed by that script and re-derived from the live handshake in
 // the 'fingerprint matches the fixture DER' test below).
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:my_cloud_app/services/relay_service.dart';
 import 'package:my_cloud_app/services/relay_tls_trust.dart';
 
 // SHA-256 of the fixture certificates' DER.
@@ -158,6 +158,55 @@ void main() {
       reason: 'a pin match alone must not bypass the validity window',
     );
     expect(await tryConnect(server.port, validFingerprint), isFalse);
+  });
+
+  // F-1 (revised): a CA-issued relay connects on standard validation
+  // alone, so a missing pin must NOT block the tunnel. It must also
+  // never become "accept anything": when validation has failed and no
+  // pin is configured, RelayService refuses.
+  test('no pin refuses an untrusted certificate (never accept-any)', () async {
+    final ctx = SecurityContext()
+      ..useCertificateChain('test/fixtures/relay_cert_valid.pem')
+      ..usePrivateKey('test/fixtures/relay_key.pem');
+
+    final server = await SecureServerSocket.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+      ctx,
+    );
+
+    server.listen(
+      (socket) {
+        socket.listen((_) {}, onError: (Object _) {}, cancelOnError: false);
+      },
+      onError: (Object _) {},
+      cancelOnError: false,
+    );
+    addTearDown(server.close);
+
+    X509Certificate? presented;
+    final socket = await SecureSocket.connect(
+      InternetAddress.loopbackIPv4,
+      server.port,
+      timeout: const Duration(seconds: 10),
+      onBadCertificate: (cert) {
+        presented = cert;
+        return true;
+      },
+    );
+    socket.destroy();
+
+    expect(presented, isNotNull);
+
+    // No pin: the fallback path must refuse, not admit.
+    expect(RelayService.relayTrustDecision(presented!, null), isFalse);
+
+    // A configured pin still works exactly as before.
+    expect(
+      RelayService.relayTrustDecision(presented!, validFingerprint),
+      isTrue,
+    );
+    expect(RelayService.relayTrustDecision(presented!, 'a' * 64), isFalse);
   });
 
   test('fingerprint matches the fixture DER', () async {
