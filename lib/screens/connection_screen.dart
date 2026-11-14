@@ -17,13 +17,15 @@ class ConnectionScreen extends StatefulWidget {
 }
 
 /// Distinct UI states surfaced on the connection screen so the user can
-/// tell whether the laptop is unreachable (connection failed) or simply
-/// not yet paired (pairing invalidated).
+/// tell whether the laptop is unreachable (connection failed), not yet
+/// paired (pairing invalidated), or temporarily unverifiable (verification
+/// failed due to a timeout or network error — not proof that pairing was lost).
 enum _ConnectionState {
   checking,
   connected,
   connectionFailed,
   pairingInvalidated,
+  verificationFailed,
 }
 
 class _ConnectionScreenState extends State<ConnectionScreen> {
@@ -108,6 +110,16 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     }
 
     if (!paired) {
+      // Laptop is reachable. Distinguish "genuinely not paired" from
+      // "temporarily unable to verify" so a timeout or network hiccup
+      // is never mistaken for a lost pairing.
+      if (ApiService.lastLocalSessionCheckTemporary) {
+        setState(() {
+          _state = _ConnectionState.verificationFailed;
+        });
+        return;
+      }
+
       // Laptop is reachable but this phone is not paired with it —
       // pairing is invalidated or never established.
       setState(() {
@@ -163,6 +175,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         return _buildConnectionFailed();
       case _ConnectionState.pairingInvalidated:
         return _buildPairingInvalidated();
+      case _ConnectionState.verificationFailed:
+        return _buildVerificationFailed();
     }
   }
 
@@ -301,6 +315,61 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
               side: const BorderSide(color: AppColors.accent),
             ),
             child: const Text('Continue without pairing'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The laptop is reachable but a temporary network problem prevented
+  // verifying the existing pairing. This is NOT proof that pairing was
+  // lost — the saved laptop session and address are still intact.
+  Widget _buildVerificationFailed() {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const Icon(
+          Icons.wifi,
+          color: AppColors.warning,
+          size: 64,
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Text(
+          'Could not verify your laptop',
+          style: Theme.of(context).textTheme.headlineMedium,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Text(
+          'Your saved pairing is still on this phone, but the laptop could '
+          'not be reached right now. Try again when you are back on the '
+          'same network.',
+          style: const TextStyle(
+            color: AppColors.textSecondary,
+            fontSize: 14,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: ElevatedButton(
+            onPressed: _retryConnection,
+            child: const Text('Try Again'),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: OutlinedButton(
+            onPressed: _openPairing,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.accent,
+              side: const BorderSide(color: AppColors.accent),
+            ),
+            child: const Text('Pair again'),
           ),
         ),
       ],

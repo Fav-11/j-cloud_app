@@ -35,13 +35,27 @@
 // so a connected app performs no background polling on that path.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import 'api_service.dart';
-import 'online_service.dart';
+
+/// A network interface and its addresses, used by
+/// [ConnectivityService.hasLocalNetworkInterface] to decide whether the
+/// phone has a usable local-network transport for LAN discovery.
+///
+/// Public so tests can construct instances deterministically without
+/// needing real device interfaces (which [NetworkInterface] does not
+/// let you construct directly because it is abstract).
+class LocalNetworkInterface {
+  final String name;
+  final List<InternetAddress> addresses;
+
+  const LocalNetworkInterface(this.name, this.addresses);
+}
 
 class ConnectivityService with WidgetsBindingObserver {
   ConnectivityService._();
@@ -97,6 +111,12 @@ class ConnectivityService with WidgetsBindingObserver {
   /// airplane mode. When nothing has been observed yet it returns true,
   /// so behaviour is unchanged until the connectivity stream has run.
   bool get onWifi {
+    // TESTING SEAM: lets a test describe the phone's transport without a
+    // platform connectivity stream. Never set outside tests.
+    final forced = onWifiOverrideForTesting;
+
+    if (forced != null) return forced;
+
     final results = _lastNetwork;
 
     if (results == null) return true;
@@ -104,6 +124,68 @@ class ConnectivityService with WidgetsBindingObserver {
     return results.any(
       (r) => r == ConnectivityResult.wifi || r == ConnectivityResult.ethernet,
     );
+  }
+
+  /// TESTING SEAM: when non-null, [onWifi] reports this value instead of
+  /// the observed interfaces. Production never assigns it.
+  bool? onWifiOverrideForTesting;
+
+  /// TESTING SEAM: overrides the interfaces that
+  /// [hasLocalNetworkInterface()] inspects. Production leaves this null,
+  /// so real device interfaces are used.
+  Future<List<LocalNetworkInterface>> Function()? localInterfacesForTesting;
+
+  /// True when the phone has an active local-network interface (Wi-Fi,
+  /// hotspot, Ethernet, etc.) regardless of what connectivity_plus
+  /// reports as the default internet transport. A phone hosting a
+  /// hotspot has `ap0` even when its default transport is cellular, so
+  /// this can be true while [onWifi] is false. Used to gate the LAN
+  /// subnet sweep so a hotspot-hosting phone still discovers the laptop.
+  Future<bool> hasLocalNetworkInterface() async {
+    // Respect the testing seam so unit tests can force LAN gating
+    // without real network interfaces.
+    final forced = onWifiOverrideForTesting;
+
+    if (forced != null) return forced;
+
+    try {
+      final List<LocalNetworkInterface> interfaces =
+          localInterfacesForTesting != null
+              ? await localInterfacesForTesting!()
+              : await _realInterfaces();
+
+      return interfaces.any((interface) {
+        final name = interface.name.toLowerCase();
+
+        final isLocalNetwork = name.startsWith('wlan') ||
+            name.startsWith('ap') ||
+            name.startsWith('swlan') ||
+            name.startsWith('eth');
+
+        if (!isLocalNetwork) return false;
+
+        return interface.addresses.any(
+          (a) => !a.isLoopback && a.type == InternetAddressType.IPv4,
+        );
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Reads the phone's real network interfaces and converts them to
+  /// [LocalNetworkInterface] descriptors.
+  Future<List<LocalNetworkInterface>> _realInterfaces() async {
+    final raw = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+    );
+
+    return raw
+        .map(
+          (i) => LocalNetworkInterface(i.name, i.addresses),
+        )
+        .toList();
   }
 
   /// Guards against overlapping resolutions. A resolve is a
@@ -207,7 +289,7 @@ class ConnectivityService with WidgetsBindingObserver {
     }
 
     try {
-      final revoked = await OnlineService.checkRevocation();
+      final revoked = await ApiService.checkRevocation();
       if (revoked && kDebugMode) {
         debugPrint('MY CLOUD: Revocation detected on resume, session cleared');
       }
@@ -398,6 +480,24 @@ class ConnectivityService with WidgetsBindingObserver {
     _resolving = true;
 
     try {
+      // When on Relay or Quick Tunnel, check whether the saved LAN
+      // address has recovered before accepting the remote connection.
+      // This is the LAN-recovery path: a transient hotspot hiccup that
+      // caused a switch to remote is reversed as soon as LAN answers
+      // again, without an expensive full LAN sweep.
+      if (ApiService.connectionMode == 'remote') {
+        final lanRecovered = await ApiService.probeSavedLanAddress();
+        if (lanRecovered) {
+          // LAN is back; nothing more to do this tick.
+          _verifyCycleCount++;
+          if (_verifyCycleCount >= 7) {  // 7 * 45s = 315s ≈ 5 minutes
+            _verifyCycleCount = 0;
+            unawaited(_checkRevocationPeriodic());
+          }
+          return;
+        }
+      }
+
       if (await ApiService.quickReachabilityProbe()) {
         // Nothing moved; skip the full resolve this tick.
         // Also run periodic revocation check every ~5 minutes.
@@ -435,7 +535,7 @@ class ConnectivityService with WidgetsBindingObserver {
     }
 
     try {
-      final revoked = await OnlineService.checkRevocation();
+      final revoked = await ApiService.checkRevocation();
       if (revoked && kDebugMode) {
         debugPrint('MY CLOUD: Revocation detected during periodic check, session cleared');
       }

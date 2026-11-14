@@ -29,9 +29,24 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
     });
   }
 
-  void _showAddFolderDialog() {
+  void _showAddFolderDialog() async {
     final aliasController = TextEditingController();
     final pathController = TextEditingController();
+
+    // Fetch the Windows home directory from the laptop server so the
+    // path field starts from a real, dynamically-obtained base.
+    String homeDir = r'C:\Users\'; // fallback hint
+    try {
+      final status = await ApiService.getSystemStatus();
+      if (status != null && status['home_directory'] != null) {
+        homeDir = status['home_directory'].toString();
+        if (!homeDir.endsWith('\\')) homeDir += '\\';
+      }
+    } catch (_) {
+      // Keep the fallback hint if the server is unreachable.
+    }
+
+    pathController.text = homeDir;
 
     // Captured before the dialog opens, so it is never read off a
     // context that has been disposed across the await below (D40).
@@ -40,7 +55,15 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
     showDialog(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
+        return PopScope(
+          canPop: true,
+          onPopInvokedWithResult: (didPop, result) {
+            if (didPop) {
+              aliasController.dispose();
+              pathController.dispose();
+            }
+          },
+          child: AlertDialog(
           backgroundColor: AppColors.surface,
           title: const Text(
             'Add Allowed Folder',
@@ -67,9 +90,11 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
                 style: const TextStyle(
                   color: AppColors.textPrimary,
                 ),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Laptop folder path',
-                  hintText: r'C:\Users\FAV-11\Pictures',
+                  hintText: homeDir.isEmpty
+                      ? r'C:\Users\FAV-11\Pictures'
+                      : '${homeDir}Documents',
                 ),
               ),
             ],
@@ -120,7 +145,8 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
               child: const Text('Add'),
             ),
           ],
-        );
+        ),
+      );
       },
     );
   }
@@ -329,15 +355,18 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
               _loadFolders();
             },
             color: AppColors.accent,
-            child: ListView.separated(
-              padding: const EdgeInsets.all(AppSpacing.xl),
-              itemCount: folders.length,
-              separatorBuilder: (_, __) => const Divider(
-                color: AppColors.divider,
-              ),
-              itemBuilder: (context, index) {
-                return _buildFolderTile(folders[index]);
-              },
+            child: CustomScrollView(
+              slivers: [
+                SliverList(
+                  delegate: SliverChildListDelegate(
+                    folders
+                        .map(
+                          (folder) => _buildFolderTile(folder),
+                        )
+                        .toList(),
+                  ),
+                ),
+              ],
             ),
           );
         },

@@ -66,6 +66,12 @@ dev_dependencies:
     sdk: flutter
   test: ^1.24.0
 
+  # Test-only: test/support/fake_secure_storage.dart registers an
+  # in-memory platform implementation so widget tests never touch the
+  # native keychain channel. Already a transitive dependency of
+  # flutter_secure_storage; declared here so the import is explicit.
+  flutter_secure_storage_platform_interface: ^2.0.3
+
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is
   # activated in the `analysis_options.yaml` file located at the root of your

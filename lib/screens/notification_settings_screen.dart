@@ -3,8 +3,6 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../services/notification_service.dart';
 import '../services/push_notification_service.dart';
-import '../services/online_service.dart';
-import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/app_snack_bar.dart';
 
@@ -20,8 +18,6 @@ class _NotificationSettingsScreenState
     extends State<NotificationSettingsScreen> {
   final _service = NotificationService.instance;
   bool _busy = false;
-  bool _senderVerified = false;
-  String? _senderMessage;
 
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
@@ -39,51 +35,6 @@ class _NotificationSettingsScreenState
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  Future<void> _checkOnlineSender() async {
-    final epoch = ApiService.notificationSessionChanges.value;
-    final result = await OnlineService.fetchNotificationSenderStatusResult();
-    if (!mounted || epoch != ApiService.notificationSessionChanges.value) {
-      return;
-    }
-    final data = result.data;
-    final verified = result.isSuccess &&
-        data != null &&
-        data['code'] == 'sender_preflight_passed' &&
-        data['configured'] == true &&
-        data['google_authorized'] == true &&
-        data['send_permission'] == true;
-    const messages = <String, String>{
-      'sender_preflight_passed':
-          'Online sender verified. Phone push delivery is not tested yet.',
-      'not_configured':
-          'Sender variables are not available in the running backend.',
-      'project_mismatch':
-          'The online sender configuration has a project mismatch.',
-      'invalid_configuration':
-          'The online sender configuration could not be read safely.',
-      'dependency_unavailable':
-          'The running backend is missing its sender dependency.',
-      'google_authorization_failed':
-          'The hosted sender could not authorize with Google.',
-      'permission_check_unavailable':
-          'Google authorization passed, but the permission check is unavailable.',
-      'send_permission_missing':
-          'The hosted sender lacks messaging-send permission.',
-      'check_in_progress':
-          'Another sender check is running. Try again shortly.',
-      'sender_check_unavailable':
-          'The online sender check is currently unavailable.',
-    };
-    final message = result.isSuccess && data != null
-        ? (messages[data['code']] ??
-            'The backend returned an unrecognized sender result.')
-        : (result.failure?.message ?? 'Could not check the online sender.');
-    setState(() {
-      _senderVerified = verified;
-      _senderMessage = message;
-    });
   }
 
   @override

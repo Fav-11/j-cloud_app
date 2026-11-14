@@ -49,6 +49,13 @@ class LaptopTrust {
 
   static bool get hasPin => _pin != null;
 
+  /// TESTING SEAM: forget the cached pin WITHOUT touching the value in
+  /// secure storage, so a test can exercise the load() path as a fresh
+  /// process launch would.
+  static void forgetPinForTesting() {
+    _pin = null;
+  }
+
   /// Reads the saved pin. Safe to call more than once.
   static Future<void> load() async {
     String? value;

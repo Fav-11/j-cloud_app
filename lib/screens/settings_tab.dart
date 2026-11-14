@@ -79,11 +79,7 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Future<void> _loadDownloadLocation() async {
-    // ignore: avoid_print
-    print('DIAG _loadDownloadLocation start');
     final location = await DownloadLocationService.current();
-    // ignore: avoid_print
-    print('DIAG _loadDownloadLocation done');
     if (!mounted) return;
     setState(() => _downloadLocation = location);
   }
@@ -119,13 +115,9 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Future<void> _loadProfile() async {
-    // ignore: avoid_print
-    print('DIAG _loadProfile start');
     setState(() => _isLoading = true);
 
     final result = await OnlineService.fetchProfileResult();
-    // ignore: avoid_print
-    print('DIAG _loadProfile got result');
 
     // Guard against the widget being disposed while the request was in
     // flight (e.g. a session expiry redirecting to login, or the shell
@@ -1033,6 +1025,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   trailing: const Icon(LucideIcons.chevronRight,
                       color: AppColors.textSecondary),
                   onTap: () async {
+                    final messenger = ScaffoldMessenger.of(context);
                     final uri =
                         Uri.parse('https://jcloudweb.jtechcloud.workers.dev');
                     try {
@@ -1041,13 +1034,13 @@ class _SettingsTabState extends State<SettingsTab> {
                             mode: LaunchMode.externalApplication);
                       } else {
                         AppSnackBar.error(
-                          ScaffoldMessenger.of(context),
+                          messenger,
                           'Could not open the J-Cloud website. Try again later.',
                         );
                       }
                     } catch (_) {
                       AppSnackBar.error(
-                        ScaffoldMessenger.of(context),
+                        messenger,
                         'Could not open the J-Cloud website. Try again later.',
                       );
                     }
@@ -1071,6 +1064,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   trailing: const Icon(LucideIcons.chevronRight,
                       color: AppColors.textSecondary),
                   onTap: () async {
+                    final messenger = ScaffoldMessenger.of(context);
                     final uri = Uri.parse(
                       'https://jcloudweb.jtechcloud.workers.dev/download',
                     );
@@ -1080,13 +1074,13 @@ class _SettingsTabState extends State<SettingsTab> {
                             mode: LaunchMode.externalApplication);
                       } else {
                         AppSnackBar.error(
-                          ScaffoldMessenger.of(context),
+                          messenger,
                           'Could not open the download page. Try again later.',
                         );
                       }
                     } catch (_) {
                       AppSnackBar.error(
-                        ScaffoldMessenger.of(context),
+                        messenger,
                         'Could not open the download page. Try again later.',
                       );
                     }

@@ -240,11 +240,7 @@ class OnlineService {
 
   static Future<String?> getToken() async {
     try {
-      // ignore: avoid_print
-      print('DIAG getToken: before secure read');
       final secureValue = await _secureStorage.read(key: _tokenKey);
-      // ignore: avoid_print
-      print('DIAG getToken: after secure read');
 
       if (secureValue != null && secureValue.isNotEmpty) {
         return secureValue;
@@ -252,11 +248,7 @@ class OnlineService {
 
       // One-time migration: adopt a pre-existing SharedPreferences
       // token, then remove the plain-text copy.
-      // ignore: avoid_print
-      print('DIAG getToken: before prefs');
       final prefs = await SharedPreferences.getInstance();
-      // ignore: avoid_print
-      print('DIAG getToken: after prefs');
 
       final legacyValue = prefs.getString(_tokenKey);
 
@@ -555,11 +547,11 @@ class OnlineService {
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
-          await checkRevocationOnAuthFailure(res.statusCode);
+          await ApiService.checkRevocationOnAuthFailure(res.statusCode);
         }
       } else if (res.statusCode == 403) {
         // Check for revocation on 403 without prior 401
-        await checkRevocationOnAuthFailure(403);
+        await ApiService.checkRevocationOnAuthFailure(403);
       }
 
       if (res.statusCode == 200) {
@@ -616,11 +608,11 @@ class OnlineService {
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
-          await checkRevocationOnAuthFailure(res.statusCode);
+          await ApiService.checkRevocationOnAuthFailure(res.statusCode);
         }
       } else if (res.statusCode == 403) {
         // Check for revocation on 403 without prior 401
-        await checkRevocationOnAuthFailure(403);
+        await ApiService.checkRevocationOnAuthFailure(403);
       }
 
       if (res.statusCode == 200) {
@@ -686,11 +678,11 @@ class OnlineService {
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
-          await checkRevocationOnAuthFailure(res.statusCode);
+          await ApiService.checkRevocationOnAuthFailure(res.statusCode);
         }
       } else if (res.statusCode == 403) {
         // Check for revocation on 403 without prior 401
-        await checkRevocationOnAuthFailure(403);
+        await ApiService.checkRevocationOnAuthFailure(403);
       }
 
       return res.statusCode == 200;
@@ -772,11 +764,11 @@ class OnlineService {
 
       // Check for revocation if retry still returns 401 or 403
       if (res.statusCode == 401 || res.statusCode == 403) {
-        await checkRevocationOnAuthFailure(res.statusCode);
+        await ApiService.checkRevocationOnAuthFailure(res.statusCode);
       }
     } else if (res.statusCode == 403) {
       // Check for revocation on 403 without prior 401
-      await checkRevocationOnAuthFailure(403);
+      await ApiService.checkRevocationOnAuthFailure(403);
     }
 
     return res;
@@ -1047,121 +1039,6 @@ class OnlineService {
   ///
   /// Calls the backend's revocation-check endpoint which returns any
   /// revocation events (device_revoked or account_deleted) for the
-  /// authenticated user's device or account.
-  ///
-  /// Returns true if a revocation was detected and the local session
-  /// was cleared. Returns false if no revocation or on error.
-  static Future<bool> checkRevocation() async {
-    try {
-      var token = await getToken();
-
-      if (token == null || token.isEmpty) {
-        return false;
-      }
-
-      // Get the phone device ID
-      final prefs = await SharedPreferences.getInstance();
-      final deviceId = prefs.getString('phone_device_id');
-
-      if (deviceId == null || deviceId.isEmpty) {
-        if (kDebugMode) {
-          print('OnlineService: No phone device ID for revocation check');
-        }
-        return false;
-      }
-
-      var res = await _pooled.get(
-        Uri.parse('$_onlineBaseUrl/api/v1/devices/$deviceId/revocation-check'),
-        headers: _headers(token),
-      ).timeout(_typedTimeout);
-
-      if (res.statusCode == 401) {
-        if (kDebugMode) {
-          print('OnlineService: Revocation check token expired. Trying refresh...');
-        }
-
-        final refreshed = await ApiService.refreshPhoneAccessToken();
-
-        if (!refreshed) {
-          return false;
-        }
-
-        token = await getToken();
-
-        if (token == null || token.isEmpty) {
-          return false;
-        }
-
-        if (kDebugMode) {
-          print('OnlineService: Retrying revocation check...');
-        }
-
-        res = await _pooled.get(
-          Uri.parse('$_onlineBaseUrl/api/v1/devices/$deviceId/revocation-check'),
-          headers: _headers(token),
-        ).timeout(_typedTimeout);
-
-        // If retry still returns 401 or 403, treat as potential revocation
-        if (res.statusCode == 401 || res.statusCode == 403) {
-          if (kDebugMode) {
-            print('OnlineService: Revocation check auth failure after refresh - treating as revocation');
-          }
-          await _clearDeletedAccountSession();
-          return true;
-        }
-      }
-
-      if (kDebugMode) {
-        print('OnlineService revocation-check status: ${res.statusCode}');
-        print('OnlineService revocation-check response: ${res.body}');
-      }
-
-      if (res.statusCode == 404) {
-        // Device not found - account deleted or device revoked
-        if (kDebugMode) {
-          print('OnlineService: Revocation check 404 - account deleted or device revoked');
-        }
-        await _clearDeletedAccountSession();
-        return true;
-      }
-
-      if (res.statusCode != 200) {
-        if (kDebugMode) {
-          print('OnlineService: Revocation check failed: ${res.statusCode}');
-        }
-        return false;
-      }
-
-      final data = jsonDecode(res.body);
-      if (data['revoked'] == true) {
-        if (kDebugMode) {
-          print('OnlineService: REVOCATION DETECTED - ${data['events']}');
-        }
-        await _clearDeletedAccountSession();
-        return true;
-      }
-
-      return false;
-    } catch (e) {
-      if (kDebugMode) {
-        print('OnlineService checkRevocation error: $e');
-      }
-      return false;
-    }
-  }
-
-  /// Checks for revocation when an authenticated request fails with
-  /// 401 (after token refresh) or 403. Call this after a request
-  /// returns an auth failure that isn't just an expired token.
-  ///
-  /// Returns true if revocation was detected and session cleared.
-  static Future<bool> checkRevocationOnAuthFailure(int statusCode) async {
-    if (statusCode != 401 && statusCode != 403) {
-      return false;
-    }
-    return await checkRevocation();
-  }
-
   /// Typed payment start. Sends only the plan name, like
   /// initializePayment(); the backend decides the price.
   static Future<ApiResult<PaymentInitResult>> initializePaymentResult(
@@ -1294,11 +1171,11 @@ class OnlineService {
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
-          await checkRevocationOnAuthFailure(res.statusCode);
+          await ApiService.checkRevocationOnAuthFailure(res.statusCode);
         }
       } else if (res.statusCode == 403) {
         // Check for revocation on 403 without prior 401
-        await checkRevocationOnAuthFailure(403);
+        await ApiService.checkRevocationOnAuthFailure(403);
       }
 
       if (res.statusCode == 200) {
@@ -1418,11 +1295,11 @@ class OnlineService {
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
-          await checkRevocationOnAuthFailure(res.statusCode);
+          await ApiService.checkRevocationOnAuthFailure(res.statusCode);
         }
       } else if (res.statusCode == 403) {
         // Check for revocation on 403 without prior 401
-        await checkRevocationOnAuthFailure(403);
+        await ApiService.checkRevocationOnAuthFailure(403);
       }
 
       if (res.statusCode == 200) {
@@ -1710,7 +1587,9 @@ class OnlineService {
   /// confirmed - regardless of whether it succeeded on the first
   /// attempt or only after a token refresh.
   static Future<void> _clearDeletedAccountSession() async {
-    await ApiService.clearSession();
+    // Delegate to ApiService so a deleted account drops the laptop
+    // session and saved address too, not just the phone credentials.
+    await ApiService.handleDeletedAccount();
     await clearToken();
   }
 }

@@ -74,4 +74,12 @@ class HttpPool {
 
     old?.close();
   }
+
+  /// TESTING SEAM: replaces the pooled client so tests can control
+  /// every HTTP response without touching the network. After calling
+  /// this, `HttpPool.client` returns `client` until `invalidate()` or
+  /// another `setClientForTesting` call.
+  static void setClientForTesting(http.Client client) {
+    _client = client;
+  }
 }

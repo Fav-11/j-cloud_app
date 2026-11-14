@@ -5,10 +5,11 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show visibleForTesting, debugPrint;
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
 import 'online_service.dart';
+import 'paired_laptop_device_id.dart';
+import 'phone_device_identity.dart';
 import 'relay_e2e.dart';
 import 'relay_tls_trust.dart';
 
@@ -167,10 +168,27 @@ class RelayService {
 
   bool get isActive => _socket != null && _proxyServer != null;
 
+  /// TESTING SEAM: when non-null, [ensureRelayBaseUrl] answers with this
+  /// value instead of opening a real relay session (which needs a socket,
+  /// a live backend and a paired laptop). Production never assigns it, so
+  /// the real tunnel path is the only one that ever runs on a device.
+  @visibleForTesting
+  static Future<String?> Function()? ensureRelayBaseUrlForTesting;
+
+  /// TESTING SEAM: when non-null, [shutdown] delegates here instead of
+  /// tearing down a real tunnel, so a test can observe teardown ordering
+  /// (and prove the tunnel was deliberately LEFT UP) with no live session.
+  @visibleForTesting
+  static Future<void> Function()? shutdownForTesting;
+
   /// Returns a base URL that routes through the relay tunnel, or null
   /// when relay access is not possible (offline, no laptop, backend
   /// refused, Premium required…).
   static Future<String?> ensureRelayBaseUrl() async {
+    final override = ensureRelayBaseUrlForTesting;
+
+    if (override != null) return override();
+
     try {
       return await instance._ensure();
     } catch (e) {
@@ -179,7 +197,13 @@ class RelayService {
   }
 
   /// Tears the tunnel down (app going offline / switching networks).
-  static Future<void> shutdown() => instance._shutdown();
+  static Future<void> shutdown() async {
+    final override = shutdownForTesting;
+
+    if (override != null) return override();
+
+    await instance._shutdown();
+  }
 
   // ------------------------------------------------------------------
   // Setup
@@ -456,52 +480,95 @@ class RelayService {
     }
   }
 
-  Future<String?> _findLaptopDeviceId(String token) async {
-    final res = await _getOnline(token, '/api/v1/devices');
+  Future<String?> _findLaptopDeviceId(
+    String token, {
+    Future<http.Response?> Function(String token, String path)? get,
+  }) async {
+    final accountId = await ApiService.currentAccountId(token: token);
 
-    if (res == null || res.statusCode != 200) {
+    // Use the explicitly paired laptop device id - never the first
+    // non-phone device, and never a silent switch to another laptop.
+    if (accountId == null || accountId.isEmpty) {
       return null;
     }
 
-    final data = jsonDecode(res.body);
+    final selected = await PairedLaptopDeviceId.read(accountId);
 
-    if (data is! Map || data['devices'] is! List) {
+    if (selected == null || selected.isEmpty) {
+      // No laptop is paired for this account. Relay setup cannot
+      // proceed - the user must pair first.
       return null;
     }
 
-    for (final device in (data['devices'] as List)) {
-      if (device is Map) {
-        final id = device['device_id']?.toString() ?? '';
-        if (id.isNotEmpty) {
-          // The laptop is any registered device of this account that
-          // is not us (we register as phone-<id>).
-          if (!id.startsWith('phone-')) {
-            return id;
+    // Verify the selected laptop is still registered and active for
+    // this account. A revoked or missing device is a clear recoverable
+    // error - never fall back to another registered laptop.
+    // Transport failures (timeouts, network errors) and malformed
+    // responses are all treated as "no usable laptop id" - never
+    // fall back to another device.
+    try {
+      final res = await (get ?? _getOnline)(token, '/api/v1/devices');
+
+      if (res == null || res.statusCode != 200) {
+        return null;
+      }
+
+      final data = jsonDecode(res.body);
+
+      if (data is! Map || data['devices'] is! List) {
+        return null;
+      }
+
+      for (final device in (data['devices'] as List)) {
+        if (device is Map) {
+          final id = device['device_id']?.toString() ?? '';
+          if (id == selected) {
+            final status = device['status']?.toString() ?? '';
+            return status == 'active' ? selected : null;
           }
         }
       }
-    }
 
-    return null;
+      // Selected laptop missing from the account's device list.
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// The phone is not a "device" in the online backend yet — relay
   /// sessions validate both device ids, so register a stable phone
-  /// identity once and remember it.
-  Future<String> _ensurePhoneDeviceId(String token) async {
-    final prefs = await SharedPreferences.getInstance();
+  /// identity once per ACCOUNT and remember it.
+  ///
+  /// The identity is account-bound (see phone_device_identity.dart):
+  /// account A's id is never returned for account B, and the unscoped
+  /// legacy value is never read. [post] exists so tests can run this
+  /// production logic against a scripted transport; production always
+  /// uses the online backend helper.
+  Future<String> _ensurePhoneDeviceId(
+    String token, {
+    Future<http.Response?> Function(
+      String token,
+      String path,
+      Map<String, dynamic> body,
+    )? post,
+  }) async {
+    final accountId = await ApiService.currentAccountId(token: token);
 
-    var deviceId = prefs.getString('phone_device_id');
+    final existing =
+        accountId == null ? null : await PhoneDeviceIdentity.read(accountId);
 
-    if (deviceId != null && deviceId.isNotEmpty) {
-      return deviceId;
+    if (existing != null && existing.isNotEmpty) {
+      return existing;
     }
 
-    deviceId = 'phone-'
+    final deviceId = 'phone-'
         '${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}'
         '${(deviceIdHashSeed() & 0xFFFF).toRadixString(36)}';
 
-    final res = await _postOnline(
+    final send = post ?? _postOnline;
+
+    final res = await send(
       token,
       '/api/v1/devices/register',
       {
@@ -511,13 +578,46 @@ class RelayService {
     );
 
     if (res != null && (res.statusCode == 200 || res.statusCode == 201)) {
-      await prefs.setString('phone_device_id', deviceId);
+      // Only a registered id is remembered: an id returned without a
+      // successful registration was never a device the backend knows.
+      if (accountId != null) {
+        await PhoneDeviceIdentity.save(accountId, deviceId);
+      }
       return deviceId;
     }
 
     // Registration failed — still return the id; the session create
     // will surface the real error path (device not registered → 4xx).
     return deviceId;
+  }
+
+  /// TESTING SEAM: runs the production read/generate/register/persist
+  /// path for the phone device identity against a scripted transport.
+  /// Production always goes through [_ensurePhoneDeviceId] above.
+  @visibleForTesting
+  static Future<String> ensurePhoneDeviceIdForTesting(
+    String token, {
+    required Future<http.Response?> Function(
+      String token,
+      String path,
+      Map<String, dynamic> body,
+    ) post,
+  }) {
+    return RelayService.instance._ensurePhoneDeviceId(token, post: post);
+  }
+
+  /// TESTING SEAM: runs the production laptop-device-id selection
+  /// path against a scripted devices-list transport.
+  /// Production always goes through [_findLaptopDeviceId] above.
+  @visibleForTesting
+  static Future<String?> findLaptopDeviceIdForTesting(
+    String token, {
+    required Future<http.Response?> Function(
+      String token,
+      String path,
+    ) get,
+  }) async {
+    return RelayService.instance._findLaptopDeviceId(token, get: get);
   }
 
   static int deviceIdHashSeed() =>

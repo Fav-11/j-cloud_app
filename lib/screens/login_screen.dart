@@ -93,11 +93,16 @@ class _LoginScreenState extends State<LoginScreen> {
 
       if (!mounted) return;
 
+      // A temporary verification failure is not evidence of lost pairing:
+      // do not greet a paired user with the pair prompt during an outage.
+      final showPairPrompt =
+          !alreadyPaired && !ApiService.lastLocalSessionCheckTemporary;
+
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
           builder: (_) => RootShell(
-            showPairPrompt: !alreadyPaired,
+            showPairPrompt: showPairPrompt,
           ),
         ),
       );
@@ -202,11 +207,14 @@ class _LoginScreenState extends State<LoginScreen> {
 
     if (!mounted) return;
 
+    final showPairPrompt =
+        !alreadyPaired && !ApiService.lastLocalSessionCheckTemporary;
+
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
         builder: (_) => RootShell(
-          showPairPrompt: !alreadyPaired,
+          showPairPrompt: showPairPrompt,
         ),
       ),
     );
