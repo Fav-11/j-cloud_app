@@ -12,6 +12,8 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.NetworkInterface
 
 class MainActivity : FlutterActivity() {
 
@@ -39,9 +41,52 @@ class MainActivity : FlutterActivity() {
                     "pickFolder" -> pickFolder(result)
                     "copyToFolder" -> copyToFolder(call, result)
                     "releaseFolder" -> releaseFolder(call, result)
+                    "hasFolderPermission" -> hasFolderPermission(call, result)
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NETWORK_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "ipv4Interfaces" -> result.success(ipv4Interfaces())
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /**
+     * IPv4 addresses and REAL prefix lengths for Resume discovery.
+     *
+     * Dart's NetworkInterface.list exposes an address but not its
+     * netmask, so the app cannot infer that a network is a /24. These
+     * are standard Java APIs: no new dependency and no runtime
+     * permission. Interfaces that cannot be read are skipped; the
+     * Dart side waits rather than guessing a subnet.
+     */
+    private fun ipv4Interfaces(): List<Map<String, Any>> {
+        val result = mutableListOf<Map<String, Any>>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return result
+            for (networkInterface in interfaces) {
+                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                for (interfaceAddress in networkInterface.interfaceAddresses) {
+                    val address = interfaceAddress.address
+                    if (address !is Inet4Address || address.isLoopbackAddress) continue
+                    val host = address.hostAddress ?: continue
+                    result.add(
+                        mapOf(
+                            "name" to networkInterface.name,
+                            "address" to host,
+                            "prefixLength" to interfaceAddress.networkPrefixLength.toInt()
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            // Enumeration is best-effort; the Dart side treats an empty
+            // list as "cannot establish a subnet" and waits.
+        }
+        return result
     }
 
     // ------------------------------------------------------------
@@ -178,6 +223,32 @@ class MainActivity : FlutterActivity() {
             counter++
         }
         return "$stem ($counter)$extension"
+    }
+
+    /**
+     * True while the app still holds a persisted write permission for
+     * [treeUri]. A saved URI whose grant was revoked is not usable.
+     */
+    private fun hasFolderPermission(call: MethodCall, result: MethodChannel.Result) {
+        val tree = call.argument<String>("treeUri")
+        if (tree.isNullOrEmpty()) {
+            result.success(false)
+            return
+        }
+        val target = try {
+            Uri.parse(tree)
+        } catch (e: Exception) {
+            result.success(false)
+            return
+        }
+        val granted = try {
+            contentResolver.persistedUriPermissions.any {
+                it.uri == target && it.isWritePermission
+            }
+        } catch (e: Exception) {
+            false
+        }
+        result.success(granted)
     }
 
     /** Gives up the permission for a folder the user no longer wants. */
@@ -323,6 +394,7 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL = "com.jcloud.mycloud/hand_over"
         private const val SAVE_AS_REQUEST = 47123
         private const val DOWNLOAD_CHANNEL = "com.jcloud.mycloud/download_location"
+        private const val NETWORK_CHANNEL = "com.jcloud.mycloud/network_prefix"
         private const val PICK_FOLDER_REQUEST = 47124
     }
 }

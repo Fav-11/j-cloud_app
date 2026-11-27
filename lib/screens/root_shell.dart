@@ -47,6 +47,10 @@ class _RootShellState extends State<RootShell> {
   /// Dismissed locally so the prompt can be closed without re-login.
   bool _pairPromptDismissed = false;
 
+  /// True when the account reports an unfinished pairing for this
+  /// phone. Read-only: it changes the prompt wording, never resumes.
+  bool _recoveryPending = false;
+
   final GlobalKey<AllowedFolderBrowserState> _foldersKey =
       GlobalKey<AllowedFolderBrowserState>();
 
@@ -152,6 +156,19 @@ class _RootShellState extends State<RootShell> {
     // F10 Phase 3: at app start, show cloud saves the laptop is still
     // working on or that finished while the app was closed.
     unawaited(TransferManager.instance.restoreCloudSaves());
+
+    // Read-only recovery lookup. Nothing resumes from here.
+    unawaited(_refreshRecoveryPrompt());
+  }
+
+  /// Read-only lookup by this phone's draft id. The account remains
+  /// the authority; a failed lookup simply keeps the normal prompt.
+  Future<void> _refreshRecoveryPrompt() async {
+    final pending = await ApiService.checkPendingRecovery();
+
+    if (!mounted || pending == _recoveryPending) return;
+
+    setState(() => _recoveryPending = pending);
   }
 
   /// True while a "Try again" check of the online service is running.
@@ -173,6 +190,38 @@ class _RootShellState extends State<RootShell> {
     setState(() => _retryingOnline = false);
   }
 
+  /// Shown while the laptop is unreachable. This is deliberately
+  /// separate from the online-service banner: the account is still
+  /// available, but no laptop-backed file operation is.
+  Widget _buildLaptopOfflineBanner() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpacing.md),
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: AppColors.danger, width: 1),
+      ),
+      child: Row(
+        children: [
+          const Icon(LucideIcons.wifiOff, color: AppColors.danger),
+          const SizedBox(width: AppSpacing.sm),
+          const Expanded(
+            child: Text(
+              'Offline — laptop unavailable. Files and file actions are '
+              'unavailable until you reconnect.',
+              style: TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 13,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// D07a: shown while the online service cannot be reached. The app
   /// keeps working on the saved plan in the meantime.
   Widget _buildOfflineBanner() {
@@ -182,7 +231,7 @@ class _RootShellState extends State<RootShell> {
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: AppColors.danger, width: 2),
+        border: Border.all(color: AppColors.danger, width: 1),
       ),
       child: Row(
         children: [
@@ -190,7 +239,7 @@ class _RootShellState extends State<RootShell> {
           const SizedBox(width: AppSpacing.sm),
           const Expanded(
             child: Text(
-              'My Cloud online service is unreachable. '
+              'j-Cloud online service is unreachable. '
               'Some features may be limited.',
               style: TextStyle(
                 color: AppColors.textPrimary,
@@ -211,8 +260,7 @@ class _RootShellState extends State<RootShell> {
     );
   }
 
-  bool get _showPrompt =>
-      widget.showPairPrompt && !_pairPromptDismissed;
+  bool get _showPrompt => widget.showPairPrompt && !_pairPromptDismissed;
 
   Widget _buildPairPrompt() {
     return Container(
@@ -227,11 +275,13 @@ class _RootShellState extends State<RootShell> {
         children: [
           const Icon(LucideIcons.laptop, color: AppColors.accent),
           const SizedBox(width: AppSpacing.sm),
-          const Expanded(
+          Expanded(
             child: Text(
-              'This phone is not paired with a laptop yet. '
-              'Pair it to access your files.',
-              style: TextStyle(
+              _recoveryPending
+                  ? 'Pairing didn’t finish. Tap Resume pairing to continue.'
+                  : 'This phone is not paired with a laptop yet. '
+                      'Pair it to access your files.',
+              style: const TextStyle(
                 color: AppColors.textPrimary,
                 fontSize: 13,
                 height: 1.3,
@@ -240,15 +290,17 @@ class _RootShellState extends State<RootShell> {
           ),
           TextButton(
             onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const PairDeviceScreen(),
-                ),
-              );
+              Navigator.of(context)
+                  .push(
+                    MaterialPageRoute(
+                      builder: (_) => const PairDeviceScreen(),
+                    ),
+                  )
+                  .whenComplete(_refreshRecoveryPrompt);
             },
-            child: const Text(
-              'Pair now',
-              style: TextStyle(color: AppColors.accent),
+            child: Text(
+              _recoveryPending ? 'Resume pairing' : 'Pair now',
+              style: const TextStyle(color: AppColors.accent),
             ),
           ),
           IconButton(
@@ -274,18 +326,34 @@ class _RootShellState extends State<RootShell> {
         child: Column(
           children: [
             ValueListenableBuilder<bool>(
-              valueListenable: ApiService.onlineUnreachable,
-              builder: (context, unreachable, _) {
-                if (!unreachable) return const SizedBox.shrink();
+              // connectionRestored changes when the laptop resolution
+              // crosses between offline and reachable, so the banner
+              // appears and disappears with the real connection state.
+              valueListenable: ApiService.connectionRestored,
+              builder: (context, _, __) {
+                final laptopOffline = ApiService.isOffline;
 
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.lg,
-                    AppSpacing.lg,
-                    AppSpacing.lg,
-                    0,
-                  ),
-                  child: _buildOfflineBanner(),
+                return ValueListenableBuilder<bool>(
+                  valueListenable: ApiService.onlineUnreachable,
+                  builder: (context, onlineUnreachable, ___) {
+                    final showOnline = onlineUnreachable && !laptopOffline;
+
+                    if (!laptopOffline && !showOnline) {
+                      return const SizedBox.shrink();
+                    }
+
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppSpacing.lg,
+                        AppSpacing.lg,
+                        AppSpacing.lg,
+                        0,
+                      ),
+                      child: laptopOffline
+                          ? _buildLaptopOfflineBanner()
+                          : _buildOfflineBanner(),
+                    );
+                  },
                 );
               },
             ),
@@ -359,6 +427,7 @@ class _RootShellState extends State<RootShell> {
     );
   }
 }
+
 /// Keeps a root-shell tab alive once it has been opened, so swiping or
 /// tapping away and back never rebuilds its state (the behaviour the
 /// previous IndexedStack provided).

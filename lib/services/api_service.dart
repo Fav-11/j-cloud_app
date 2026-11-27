@@ -13,11 +13,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../models/app_file.dart';
+import '../models/recovery_models.dart';
 import '../models/system_info.dart';
 import '../utils/app_log.dart';
 import 'connectivity_service.dart';
 import 'laptop_trust.dart';
 import 'http_pool.dart';
+import 'pairing_recovery.dart';
 import 'phone_device_identity.dart';
 import 'paired_laptop_device_id.dart';
 import 'relay_service.dart';
@@ -254,10 +256,12 @@ class ApiService {
     String? onlineToken,
     String? phoneRefreshToken,
     String? localToken,
+    String? accountId,
   }) {
     _onlineToken = onlineToken;
     _phoneRefreshToken = phoneRefreshToken;
     _localToken = localToken;
+    _cachedAccountId = accountId;
   }
 
   /// TESTING SEAM: reset renewal in-flight guards so each test starts clean.
@@ -278,6 +282,7 @@ class ApiService {
     _onlineToken = null;
     _phoneRefreshToken = null;
     _localToken = null;
+    _cachedAccountId = null;
 
     _localAddress = null;
     _remoteAddress = null;
@@ -312,7 +317,7 @@ class ApiService {
     _pairExpectedCode = null;
     _pairMismatches = 0;
     lastPairError = null;
-    lastPairNeedsReactivation = false;
+    lastPairInProgress = false;
     lastPairNeedsRestart = false;
 
     _localRenewalInFlight = null;
@@ -553,10 +558,11 @@ class ApiService {
   /// D54: readable reason for the last failed pairLaptop() call.
   static String? lastPairError;
 
-  /// D60: true after a pairing attempt the laptop refused because it
-  /// was removed from the account (409). The pairing screen then asks
-  /// the user before retrying with reactivate: true.
-  static bool lastPairNeedsReactivation = false;
+  /// Package B: true only when the laptop answered
+  /// `pairing_in_progress`. Another pairing transaction is already
+  /// running. This is a busy state, never removal: the screen offers
+  /// no Reactivate and no automatic retry.
+  static bool lastPairInProgress = false;
 
   static bool _signingOut = false;
 
@@ -660,6 +666,10 @@ class ApiService {
   /// account that is signing in now.
   static const String _signedInUserIdKey = 'last_signed_in_online_user_id';
 
+  /// Last account id learned from a sign-in or init. Never an
+  /// authorization source; only [currentAccountIdSync] fallback.
+  static String? _cachedAccountId;
+
   /// Reads the `user_id` claim from a saved access token without
   /// verifying it. Used only to label which account owns the saved
   /// laptop pairing; every authorization check stays server-side.
@@ -681,6 +691,23 @@ class ApiService {
     }
 
     return null;
+  }
+
+  /// Synchronous form of [currentAccountId] for callers that must record
+  /// ownership at the instant a transfer is enqueued (the enqueue API is
+  /// synchronous). Production access tokens carry a `user_id` claim, so
+  /// this normally needs no storage read; [_cachedAccountId] covers the
+  /// opaque-token test seam and the saved id read during init.
+  static String? get currentAccountIdSync {
+    final source = _onlineToken;
+
+    if (source == null || source.isEmpty) return null;
+
+    final fromToken = _userIdFromJwt(source);
+
+    if (fromToken != null && fromToken.isNotEmpty) return fromToken;
+
+    return _cachedAccountId;
   }
 
   /// The account whose credentials the phone is using right now, or
@@ -718,6 +745,8 @@ class ApiService {
         (user is Map && user['id'] != null) ? user['id'].toString() : null;
 
     if (id == null || id.isEmpty) return;
+
+    _cachedAccountId = id;
 
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -857,6 +886,11 @@ class ApiService {
       }
     }
 
+    _cachedAccountId = (_onlineToken == null || _onlineToken!.isEmpty)
+        ? null
+        : (_userIdFromJwt(_onlineToken!) ??
+            prefs.getString(_signedInUserIdKey));
+
     _phoneRefreshToken = await _loadToken(_secureRefreshToken, prefs);
 
     _localToken = await _loadToken(_secureLocalToken, prefs);
@@ -872,8 +906,9 @@ class ApiService {
     // migrate the value in memory.
     final savedIsTrial = prefs.get('subscription_is_trial');
 
-    _subscriptionIsTrial =
-        savedIsTrial is bool ? savedIsTrial : savedIsTrial?.toString() == 'true';
+    _subscriptionIsTrial = savedIsTrial is bool
+        ? savedIsTrial
+        : savedIsTrial?.toString() == 'true';
 
     _subscriptionTrialExpiresAt = prefs.getString(
       'subscription_trial_expires_at',
@@ -1139,6 +1174,7 @@ class ApiService {
       return false;
     }
   }
+
   /// True for HTTP statuses that mean "no definitive answer right now".
   ///
   /// These must drive the temporary "could not verify" UI state, never
@@ -1384,8 +1420,7 @@ class ApiService {
             name.startsWith('eth');
 
         for (final address in interface.addresses) {
-          if (address.isLoopback ||
-              address.type != InternetAddressType.IPv4) {
+          if (address.isLoopback || address.type != InternetAddressType.IPv4) {
             continue;
           }
 
@@ -1602,7 +1637,8 @@ class ApiService {
       // of ConnectivityService.onWifi; the remote branch below still
       // runs, exactly as before.
       if (!hasInterface) {
-        AppLog.w('ApiService', 'No local network interface; skipping LAN discovery.');
+        AppLog.w('ApiService',
+            'No local network interface; skipping LAN discovery.');
       } else {
         AppLog.d('ApiService', 'Trying LAN discovery…');
 
@@ -2405,6 +2441,7 @@ class ApiService {
   static Future<void> clearSession() async {
     _onlineToken = null;
     _phoneRefreshToken = null;
+    _cachedAccountId = null;
 
     _subscriptionPlan = 'Locked';
     _subscriptionStatus = 'inactive';
@@ -2846,6 +2883,12 @@ class ApiService {
         )
         .timeout(const Duration(seconds: 20));
 
+    final requestStartedAt = DateTime.now().millisecondsSinceEpoch;
+    if (kDebugMode) {
+      AppLog.d('ApiService',
+          'set_password_request_started request_started_at_ms=$requestStartedAt');
+    }
+
     try {
       var res = await send();
 
@@ -2865,6 +2908,19 @@ class ApiService {
         await checkRevocationOnAuthFailure(403);
       }
 
+      final requestFinishedAt = DateTime.now().millisecondsSinceEpoch;
+      final elapsedMs = requestFinishedAt - requestStartedAt;
+      final detail = _googleDetail(res.body);
+      final backendCode = detail['code'];
+
+      if (kDebugMode) {
+        AppLog.d(
+          'ApiService',
+          'set_password_request_finished status=${res.statusCode} '
+              'backend_code=${backendCode ?? 'none'} elapsed_ms=$elapsedMs',
+        );
+      }
+
       if (res.statusCode == 200) {
         return ApiResult<bool>.success(true);
       }
@@ -2872,6 +2928,15 @@ class ApiService {
       AppLog.w('ApiService', 'Set password refused: ${res.statusCode}');
       return ApiResult<bool>.failure(_googleFailure(res));
     } catch (e) {
+      final requestFinishedAt = DateTime.now().millisecondsSinceEpoch;
+      final elapsedMs = requestFinishedAt - requestStartedAt;
+      if (kDebugMode) {
+        AppLog.d(
+          'ApiService',
+          'set_password_request_finished status=exception '
+              'backend_code=none elapsed_ms=$elapsedMs',
+        );
+      }
       AppLog.w('ApiService', 'Set password error: $e');
       return ApiResult<bool>.failure(
         _failureFromException(e, scope: ApiScope.online),
@@ -2904,6 +2969,12 @@ class ApiService {
         )
         .timeout(const Duration(seconds: 20));
 
+    final requestStartedAt = DateTime.now().millisecondsSinceEpoch;
+    if (kDebugMode) {
+      AppLog.d('ApiService',
+          'verify_email_request_started request_started_at_ms=$requestStartedAt');
+    }
+
     try {
       var res = await send();
 
@@ -2922,6 +2993,19 @@ class ApiService {
         await checkRevocationOnAuthFailure(403);
       }
 
+      final requestFinishedAt = DateTime.now().millisecondsSinceEpoch;
+      final elapsedMs = requestFinishedAt - requestStartedAt;
+      final detail = _googleDetail(res.body);
+      final backendCode = detail['code'];
+
+      if (kDebugMode) {
+        AppLog.d(
+          'ApiService',
+          'verify_email_request_finished status=${res.statusCode} '
+              'backend_code=${backendCode ?? 'none'} elapsed_ms=$elapsedMs',
+        );
+      }
+
       if (res.statusCode == 200) {
         return ApiResult<bool>.success(true);
       }
@@ -2929,6 +3013,15 @@ class ApiService {
       AppLog.w('ApiService', 'Email verification refused: ${res.statusCode}');
       return ApiResult<bool>.failure(_googleFailure(res));
     } catch (e) {
+      final requestFinishedAt = DateTime.now().millisecondsSinceEpoch;
+      final elapsedMs = requestFinishedAt - requestStartedAt;
+      if (kDebugMode) {
+        AppLog.d(
+          'ApiService',
+          'verify_email_request_finished status=exception '
+              'backend_code=none elapsed_ms=$elapsedMs',
+        );
+      }
       AppLog.w('ApiService', 'Email verification error: $e');
       return ApiResult<bool>.failure(
         _failureFromException(e, scope: ApiScope.online),
@@ -4144,7 +4237,7 @@ class ApiService {
   }) async {
     lastPairError = 'Pairing now uses a check code. Open Pair Your Laptop '
         'and tap Start pairing.';
-    lastPairNeedsReactivation = false;
+    lastPairInProgress = false;
 
     return false;
   }
@@ -4183,6 +4276,25 @@ class ApiService {
   /// True after a failure that needs a fresh start (session ended,
   /// laptop locked, identity check failed).
   static bool lastPairNeedsRestart = false;
+
+  /// True when starting a new pairing found an unfinished attempt for
+  /// this account. The user must confirm replacement; no secret is
+  /// created until they do.
+  static bool lastPairNeedsRecoveryReplace = false;
+
+  /// The pending attempt that replacement would end.
+  static String? lastPairRecoveryAttemptId;
+
+  /// Set only after the user confirmed replacement of that attempt.
+  static String? _pairReplaceAttemptId;
+
+  /// TESTING SEAM for the Resume request. Production uses the pinned
+  /// client below. Never set outside tests.
+  static http.Client? _resumeClientForTesting;
+
+  static void setResumeClientForTesting(http.Client? client) {
+    _resumeClientForTesting = client;
+  }
 
   /// True while a check code is showing on the laptop.
   static bool get securePairingInProgress => _pairSessionId != null;
@@ -4331,15 +4443,67 @@ class ApiService {
       'then try again.';
 
   /// Steps 1-3. True when the laptop is showing a check code.
-  static Future<bool> startSecurePairing() async {
+  ///
+  /// [replaceAttemptId] is set only after the user explicitly confirmed
+  /// replacing an unfinished pairing. Without it, an unfinished attempt
+  /// stops here before a new secret is created.
+  static Future<bool> startSecurePairing({String? replaceAttemptId}) async {
     lastPairError = null;
-    lastPairNeedsReactivation = false;
+    lastPairInProgress = false;
     lastPairNeedsRestart = false;
+    lastPairNeedsRecoveryReplace = false;
+    lastPairRecoveryAttemptId = null;
 
     cancelSecurePairing();
 
     if (!hasOnlineToken) {
       lastPairError = 'You are not signed in. Sign in, then pair again.';
+
+      return false;
+    }
+
+    final accountId = await currentAccountId();
+
+    if (accountId == null || accountId.isEmpty) {
+      lastPairError = 'You are not signed in. Sign in, then pair again.';
+
+      return false;
+    }
+
+    if (replaceAttemptId == null) {
+      final pending = await _fetchPendingRecovery();
+
+      if (pending != null && pending.pending) {
+        lastPairNeedsRecoveryReplace = true;
+        lastPairRecoveryAttemptId = pending.attemptId;
+        lastPairError = 'A pairing did not finish. Resume it, or confirm '
+            'replacing it with a new pairing.';
+
+        return false;
+      }
+
+      _pairReplaceAttemptId = null;
+
+      // A definitive "no pending attempt" makes an old draft stale. A
+      // read failure (null) keeps the draft, so a retry reuses the same
+      // secret instead of silently abandoning it.
+      if (pending != null) {
+        await PairingRecovery.clear(accountId);
+      }
+    } else {
+      _pairReplaceAttemptId = replaceAttemptId;
+
+      // Replacement is deliberate: the old draft and its secret end
+      // here, and the new attempt gets a new secret.
+      await PairingRecovery.clear(accountId);
+    }
+
+    final draft = await PairingRecovery.ensureDraft(accountId);
+
+    if (draft == null) {
+      lastPairError = 'This phone could not save the pairing record '
+          'securely, so pairing was not started. Check the phone’s '
+          'storage and try again.';
 
       return false;
     }
@@ -4371,6 +4535,13 @@ class ApiService {
 
       if (startRes.statusCode != 200) {
         lastPairError = _pairErrorMessage(startRes);
+
+        // Package B/C: a laptop-wide transaction may reject /pair/start
+        // with the same busy code. Present it as busy, not as a generic
+        // failure, and leave the user a safe exit.
+        if (_pairErrorCode(startRes) == 'pairing_in_progress') {
+          lastPairInProgress = true;
+        }
 
         return false;
       }
@@ -4480,11 +4651,12 @@ class ApiService {
   /// Step 4. [typedCode] is the code the user read on the laptop.
   static Future<bool> finishSecurePairing(
     String typedCode, {
-    bool reactivate = false,
+    String? replaceAttemptId,
   }) async {
     lastPairError = null;
-    lastPairNeedsReactivation = false;
+    lastPairInProgress = false;
     lastPairNeedsRestart = false;
+    lastPairNeedsRecoveryReplace = false;
 
     final base = _pairBase;
     final sessionId = _pairSessionId;
@@ -4530,8 +4702,37 @@ class ApiService {
       return false;
     }
 
-    final client =
-        _pairingClientForTesting ?? IOClient(LaptopTrust.clientPinnedTo(fingerprint));
+    final accountId = await currentAccountId();
+
+    if (accountId == null || accountId.isEmpty) {
+      lastPairError = 'You are not signed in. Sign in, then pair again.';
+
+      return false;
+    }
+
+    final draft = await PairingRecovery.ensureDraft(accountId);
+
+    if (draft == null) {
+      lastPairError = 'This phone could not save the pairing record '
+          'securely, so nothing was sent to your laptop.';
+
+      return false;
+    }
+
+    // The pending pin is saved only now: after the commitment check and
+    // the typed-code match, immediately before /pair. A failure here
+    // means the phone would be unable to Resume, so pairing stops.
+    if (!await PairingRecovery.savePendingPin(accountId, fingerprint, base)) {
+      lastPairError = 'This phone could not save your laptop’s identity '
+          'securely, so pairing was not started.';
+
+      return false;
+    }
+
+    final replaceId = replaceAttemptId ?? _pairReplaceAttemptId;
+
+    final client = _pairingClientForTesting ??
+        IOClient(LaptopTrust.clientPinnedTo(fingerprint));
 
     try {
       final res = await client
@@ -4542,7 +4743,11 @@ class ApiService {
               'session_id': sessionId,
               'pairing_code': code,
               'user_token': _onlineToken,
-              'reactivate': reactivate,
+              'recovery': {
+                'attempt_secret': draft.secret,
+                'phone_device_id': draft.phoneId,
+                if (replaceId != null) 'replace_attempt_id': replaceId,
+              },
             }),
           )
           .timeout(const Duration(seconds: 20));
@@ -4610,13 +4815,16 @@ class ApiService {
 
         // Remember which laptop this account is paired to, so relay
         // setup always targets the correct device id.
-        final accountId = await ApiService.currentAccountId();
-        if (accountId != null && accountId.isNotEmpty) {
+        final pairedAccountId = await ApiService.currentAccountId();
+        if (pairedAccountId != null && pairedAccountId.isNotEmpty) {
           final deviceId = data is Map ? data['device_id'] : null;
           if (deviceId is String && deviceId.isNotEmpty) {
-            await PairedLaptopDeviceId.save(accountId, deviceId);
+            await PairedLaptopDeviceId.save(pairedAccountId, deviceId);
           }
         }
+
+        await PairingRecovery.clear(accountId);
+        _pairReplaceAttemptId = null;
 
         cancelSecurePairing();
 
@@ -4625,14 +4833,36 @@ class ApiService {
 
       lastPairError = _pairErrorMessage(res);
 
-      // D60: ask only once; the same session and code stay valid.
-      lastPairNeedsReactivation = res.statusCode == 409 && !reactivate;
-
       final errorCode = _pairErrorCode(res);
 
-      if (res.statusCode == 400 ||
-          errorCode == 'pairing_session_ended' ||
-          errorCode == 'pairing_locked') {
+      // Recovery refusals are not "this laptop was removed". They must
+      // never trigger the reactivation prompt or a blind retry.
+      if (errorCode != null && errorCode.startsWith('recovery_')) {
+        await _handlePairRecoveryRefusal(errorCode, accountId);
+
+        return false;
+      }
+
+      // Package B: `pairing_in_progress` is an honest busy state. Stop
+      // without Reactivate, without a second request, and without
+      // offering the now-stale code again.
+      if (errorCode == 'pairing_in_progress') {
+        lastPairInProgress = true;
+        cancelSecurePairing();
+
+        return false;
+      }
+
+      // Package B: restart only on known terminal codes. A bare or
+      // unknown 409 must make no state claim at all — it is not
+      // removal, so it must never open the reactivation path.
+      if (errorCode == 'pairing_session_ended' ||
+          errorCode == 'pairing_locked' ||
+          errorCode == 'pairing_code_changed' ||
+          errorCode == 'pairing_code_invalid' ||
+          errorCode == 'app_update_required' ||
+          errorCode == 'device_registered_to_other_account' ||
+          (res.statusCode == 400 && errorCode == null)) {
         cancelSecurePairing();
         lastPairNeedsRestart = true;
       }
@@ -4646,6 +4876,506 @@ class ApiService {
       return false;
     } finally {
       client.close();
+    }
+  }
+
+  // ------------------------------------------------------------
+  // RESUME PAIRING RECOVERY (Recovery Step 5, Option A)
+  // ------------------------------------------------------------
+  //
+  // The account is authoritative. The phone's draft supplies the
+  // secret, the pending certificate pin, and the opaque id the account
+  // knows. Resume is explicit: it issues a one-time ticket, finds the
+  // laptop through a pinned, read-only locator, and delivers the ticket
+  // over that pinned LAN connection. Nothing here retries a
+  // state-changing call automatically.
+
+  static const Duration _recoveryTimeout = Duration(seconds: 10);
+
+  static bool lastCancelEndedAccountAttempt = false;
+
+  static Future<http.Response?> _recoverySend(
+    Future<http.Response> Function(String token) send,
+  ) async {
+    var token = _onlineToken;
+
+    if (token == null || token.isEmpty) return null;
+
+    var res = await send(token).timeout(_recoveryTimeout);
+
+    if (res.statusCode == 401 && await refreshPhoneAccessToken()) {
+      token = _onlineToken;
+
+      if (token == null || token.isEmpty) return res;
+
+      res = await send(token).timeout(_recoveryTimeout);
+    }
+
+    return res;
+  }
+
+  static String? _recoveryCode(http.Response res) {
+    try {
+      final body = jsonDecode(res.body);
+
+      if (body is Map) {
+        final detail = body['detail'];
+
+        if (detail is Map && detail['code'] is String) {
+          return detail['code'] as String;
+        }
+      }
+    } catch (_) {
+      // Not a coded response.
+    }
+
+    return null;
+  }
+
+  /// Read-only existence check. Null means the account could not be
+  /// asked; that is NOT the same as "no attempt".
+  static Future<RecoveryAccountStatus?> _fetchPendingRecovery({
+    String? phoneId,
+  }) async {
+    var id = phoneId;
+
+    if (id == null) {
+      final accountId = await currentAccountId();
+
+      if (accountId == null) return null;
+
+      final draft = await PairingRecovery.readDraft(accountId);
+
+      if (draft == null) return null;
+
+      id = draft.phoneId;
+    }
+
+    try {
+      final uri = Uri.parse(
+        '$onlineBaseUrl/api/v1/recovery/attempts/current',
+      ).replace(queryParameters: {'phone_device_id': id});
+
+      final res = await _recoverySend(
+        (token) => http.get(
+          uri,
+          headers: {'Authorization': 'Bearer $token'},
+        ),
+      );
+
+      if (res == null || res.statusCode != 200) return null;
+
+      final data = jsonDecode(res.body);
+
+      if (data is! Map) return null;
+
+      final attemptId = data['attempt_id'];
+
+      if (data['state'] == 'none' || attemptId == null) {
+        return const RecoveryAccountStatus();
+      }
+
+      return RecoveryAccountStatus(
+        attemptId: attemptId.toString(),
+        expiresAt: DateTime.tryParse('${data['expires_at']}'),
+      );
+    } catch (e) {
+      AppLog.e('ApiService', 'Recovery status check failed', error: e);
+
+      return null;
+    }
+  }
+
+  static Future<ApiResult<RecoveryTicket>> _requestRecoveryTicket(
+    PairingRecoveryDraft draft,
+    String attemptId,
+  ) async {
+    try {
+      final uri = Uri.parse(
+        '$onlineBaseUrl/api/v1/recovery/attempts/$attemptId/resume',
+      );
+
+      final res = await _recoverySend(
+        (token) => http.post(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({
+            'phone_device_id': draft.phoneId,
+            'phone_secret': draft.secret,
+          }),
+        ),
+      );
+
+      if (res == null) {
+        return ApiResult.error(
+          FailureKind.unauthorized,
+          'You are not signed in. Sign in, then try Resume again.',
+        );
+      }
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        final ticket = data is Map ? data['ticket'] : null;
+
+        if (ticket is! String || ticket.isEmpty) {
+          return ApiResult.error(
+            FailureKind.malformedResponse,
+            'Your account sent an unexpected reply. Try Resume again.',
+          );
+        }
+
+        return ApiResult.success(RecoveryTicket(
+          ticket,
+          DateTime.tryParse('${data['expires_at']}'),
+        ));
+      }
+
+      final failure = ApiFailure(
+        kind: failureKindForStatus(res.statusCode),
+        message: _pairErrorMessage(res),
+        scope: ApiScope.online,
+        statusCode: res.statusCode,
+        code: _recoveryCode(res),
+      );
+
+      return ApiResult.failure(failure);
+    } catch (e) {
+      AppLog.e('ApiService', 'Recovery ticket request failed', error: e);
+
+      return ApiResult.error(
+        FailureKind.unreachable,
+        'Your account could not be reached. Check your internet '
+        'connection, then try Resume again.',
+      );
+    }
+  }
+
+  /// Applies a /pair recovery refusal without pretending it succeeded.
+  static Future<void> _handlePairRecoveryRefusal(
+    String code,
+    String accountId,
+  ) async {
+    switch (code) {
+      case 'recovery_secret_mismatch':
+      case 'recovery_phone_mismatch':
+        await PairingRecovery.clear(accountId);
+        lastPairNeedsRestart = true;
+        lastPairError = 'The pairing record on this phone does not match '
+            'the unfinished pairing. Start a new pairing.';
+        break;
+      case 'recovery_attempt_pending':
+      case 'recovery_already_started':
+        final pending = await _fetchPendingRecovery();
+        lastPairNeedsRecoveryReplace =
+            pending != null && pending.pending;
+        lastPairRecoveryAttemptId = pending?.attemptId;
+        lastPairNeedsRestart = true;
+        lastPairError = 'Pairing did not finish. Tap Resume pairing to '
+            'continue, or cancel that pairing before starting a new one.';
+        break;
+      case 'recovery_superseded':
+        lastPairNeedsRestart = true;
+        lastPairError = 'A newer session replaced this pairing, so it was '
+            'not continued. Start a new pairing.';
+        break;
+      case 'recovery_unsupported':
+        lastPairNeedsRestart = true;
+        lastPairError = 'This laptop’s pairing recovery is not supported. '
+            'Update My Cloud Server and try again.';
+        break;
+      default:
+        lastPairNeedsRestart = true;
+        lastPairError = 'Pairing recovery could not be confirmed, so nothing '
+            'else was done. Open Pair Your Laptop and tap Resume pairing.';
+    }
+  }
+
+  /// Read-only check used by the pairing screen. Never changes state.
+  static Future<bool> checkPendingRecovery() async {
+    if (!hasOnlineToken) return false;
+
+    final status = await _fetchPendingRecovery();
+
+    lastPairRecoveryAttemptId = status?.attemptId;
+
+    return status != null && status.pending;
+  }
+
+  /// Explicit Resume. Returns true only after the laptop delivered a
+  /// new local session over the pinned LAN connection.
+  static Future<bool> resumeSecurePairing() async {
+    lastPairError = null;
+    lastPairNeedsRestart = false;
+    lastPairInProgress = false;
+    lastPairNeedsRecoveryReplace = false;
+
+    if (!hasOnlineToken) {
+      lastPairError = 'You are not signed in. Sign in, then try Resume again.';
+
+      return false;
+    }
+
+    final accountId = await currentAccountId();
+
+    if (accountId == null || accountId.isEmpty) {
+      lastPairError = 'You are not signed in. Sign in, then try Resume again.';
+
+      return false;
+    }
+
+    final draft = await PairingRecovery.readDraft(accountId);
+
+    if (draft == null || draft.pendingPin == null) {
+      if (draft != null) await PairingRecovery.clear(accountId);
+
+      lastPairError = 'This phone no longer has the record needed to '
+          'resume that pairing. Pair with your laptop again.';
+
+      return false;
+    }
+
+    final status = await _fetchPendingRecovery(phoneId: draft.phoneId);
+
+    if (status == null) {
+      lastPairError = 'Your account could not be reached, so Resume did '
+          'not start. Check your internet connection and try again.';
+
+      return false;
+    }
+
+    if (!status.pending) {
+      await PairingRecovery.clear(accountId);
+      lastPairError = 'That pairing has already ended. Pair with your '
+          'laptop again.';
+
+      return false;
+    }
+
+    final ticketResult = await _requestRecoveryTicket(
+      draft,
+      status.attemptId!,
+    );
+
+    if (ticketResult.isFailure) {
+      final failure = ticketResult.failure!;
+      final code = failure.code;
+
+      if (code == 'recovery_secret_mismatch' ||
+          code == 'recovery_phone_mismatch' ||
+          failure.statusCode == 410) {
+        await PairingRecovery.clear(accountId);
+        lastPairNeedsRestart = true;
+        lastPairError = 'That pairing can no longer be resumed. Pair with '
+            'your laptop again.';
+      } else if (code == 'recovery_already_running') {
+        lastPairError = 'Resume is already in progress. Wait a moment, then '
+            'try again.';
+      } else {
+        lastPairError = failure.message;
+      }
+
+      return false;
+    }
+
+    final location = await PairingRecovery.locateLaptop(
+      pin: draft.pendingPin!,
+      savedAddress: draft.pendingAddress,
+    );
+
+    if (!location.found) {
+      lastPairError = location.tooLarge
+          ? 'This network is too large to search safely, so your laptop '
+              'could not be located. Connect the phone and laptop to the '
+              'same smaller network and try Resume again.'
+          : 'Could not find your laptop. Make sure My Cloud Server is '
+              'running and this phone is on the same Wi-Fi network. Your '
+              'unfinished pairing has not been changed.';
+
+      return false;
+    }
+
+    final base = location.base!;
+    final pin = draft.pendingPin!;
+    final client = _resumeClientForTesting ??
+        IOClient(LaptopTrust.clientPinnedTo(pin));
+
+    try {
+      final res = await client
+          .post(
+            Uri.parse('$base/api/v1/system/pair/resume'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'attempt_id': status.attemptId,
+              'ticket': ticketResult.data!.ticket,
+              'user_token': _onlineToken,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+
+      if (res.statusCode != 200) {
+        final code = _recoveryCode(res);
+
+        lastPairError = code == 'recovery_unknown'
+            ? 'The laptop could not confirm whether Resume finished, so '
+                'nothing else was done. Check the laptop and try Resume '
+                'again.'
+            : _pairErrorMessage(res);
+
+        return false;
+      }
+
+      final data = jsonDecode(res.body);
+      final localToken = data is Map ? data['local_token'] : null;
+      final echoed = data is Map ? data['cert_sha256'] : null;
+
+      if (localToken == null || localToken.toString().isEmpty) {
+        lastPairError = 'The laptop did not return a session. Try Resume '
+            'again.';
+
+        return false;
+      }
+
+      if (echoed is String && echoed.toLowerCase() != pin) {
+        lastPairError = _pairIdentityError;
+
+        return false;
+      }
+
+      if (!await LaptopTrust.savePin(pin)) {
+        lastPairError = 'This phone could not save the laptop’s identity.';
+
+        return false;
+      }
+
+      _localToken = localToken.toString();
+
+      await _writeSecure(_secureLocalToken, _localToken!);
+
+      _localAddress = base;
+
+      await _saveLocalAddress(base);
+
+      _baseUrl = base;
+      _connectionMode = 'local';
+      _markMethodConnected('local');
+      notificationConnectionChecks.value++;
+
+      HttpPool.invalidate();
+
+      connectionRestored.value = false;
+      connectionRestored.value = true;
+
+      final deviceId = data is Map ? data['device_id'] : null;
+
+      if (deviceId is String && deviceId.isNotEmpty) {
+        await PairedLaptopDeviceId.save(accountId, deviceId);
+      }
+
+      await PairingRecovery.clear(accountId);
+
+      cancelSecurePairing();
+
+      return true;
+    } catch (e) {
+      lastPairError = _pairUnreachableError;
+
+      AppLog.e('ApiService', 'Resume pairing failed', error: e);
+
+      return false;
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Deliberate cancellation. The account attempt is ended when it can
+  /// be reached; otherwise the local draft is still cleared, and the
+  /// user is told the account copy will expire rather than that it was
+  /// cancelled.
+  static Future<bool> cancelPendingRecovery() async {
+    lastPairError = null;
+    lastCancelEndedAccountAttempt = false;
+
+    final accountId = await currentAccountId();
+
+    if (accountId == null || accountId.isEmpty) {
+      lastPairError = 'You are not signed in. Sign in, then try again.';
+
+      return false;
+    }
+
+    final draft = await PairingRecovery.readDraft(accountId);
+
+    if (draft == null) {
+      lastCancelEndedAccountAttempt = true;
+
+      return true;
+    }
+
+    final status = await _fetchPendingRecovery(phoneId: draft.phoneId);
+
+    if (status == null) {
+      await PairingRecovery.clear(accountId);
+      lastPairError = 'The unfinished pairing could not be ended because '
+          'your account could not be reached. It will expire on its own.';
+
+      return false;
+    }
+
+    if (!status.pending) {
+      await PairingRecovery.clear(accountId);
+      lastCancelEndedAccountAttempt = true;
+
+      return true;
+    }
+
+    try {
+      final uri = Uri.parse(
+        '$onlineBaseUrl/api/v1/recovery/attempts/${status.attemptId}/cancel',
+      );
+
+      final res = await _recoverySend(
+        (token) => http.post(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({
+            'phone_device_id': draft.phoneId,
+            'phone_secret': draft.secret,
+          }),
+        ),
+      );
+
+      if (res == null) {
+        lastPairError = 'You are not signed in. Sign in, then try again.';
+
+        return false;
+      }
+
+      if (res.statusCode == 200 || res.statusCode == 404 || res.statusCode == 410) {
+        await PairingRecovery.clear(accountId);
+        lastCancelEndedAccountAttempt = true;
+
+        return true;
+      }
+
+      lastPairError = _pairErrorMessage(res);
+
+      return false;
+    } catch (e) {
+      AppLog.e('ApiService', 'Recovery cancellation failed', error: e);
+
+      // The user deliberately abandoned this draft. Clear the local
+      // copy, but do not claim the account attempt ended.
+      await PairingRecovery.clear(accountId);
+      lastPairError = 'The unfinished pairing could not be ended because '
+          'your account could not be reached. It will expire on its own.';
+
+      return false;
     }
   }
 
@@ -5375,7 +6105,6 @@ class ApiService {
     return res.statusCode >= 200 && res.statusCode < 300;
   }
 
-
   // ============================================================
   // RESTORED MEMBERS
   // ------------------------------------------------------------
@@ -5465,10 +6194,12 @@ class ApiService {
             : null,
       );
 
-      final res = await _pooled.get(
-        uri,
-        headers: _authHeaders(),
-      ).timeout(const Duration(seconds: 15));
+      final res = await _pooled
+          .get(
+            uri,
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (kDebugMode) {
         print('FILES: $uri -> ${res.statusCode}');
@@ -5544,10 +6275,12 @@ class ApiService {
         queryParameters: params.isEmpty ? null : params,
       );
 
-      final res = await _pooled.get(
-        uri,
-        headers: _authHeaders(),
-      ).timeout(const Duration(seconds: 15));
+      final res = await _pooled
+          .get(
+            uri,
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -5677,7 +6410,8 @@ class ApiService {
 
       // HEAD: the laptop answers without sending the file, so
       // checking a large video costs nothing (F1).
-      final res = await _pooled.head(uri, headers: _mediaHeaders())
+      final res = await _pooled
+          .head(uri, headers: _mediaHeaders())
           .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 200 || res.statusCode == 206) {
@@ -5707,7 +6441,8 @@ class ApiService {
       final headers = _mediaHeaders();
       headers['Range'] = 'bytes=0-${previewTextLimit - 1}';
 
-      final res = await _pooled.get(Uri.parse(previewUrl(filePath)), headers: headers)
+      final res = await _pooled
+          .get(Uri.parse(previewUrl(filePath)), headers: headers)
           .timeout(const Duration(seconds: 20));
 
       if (res.statusCode == 200 || res.statusCode == 206) {
@@ -5884,7 +6619,8 @@ class ApiService {
         },
       );
 
-      final res = await _pooled.get(
+      final res = await _pooled
+          .get(
             uri,
             headers: _authHeaders(),
           )
@@ -5963,10 +6699,12 @@ class ApiService {
         },
       );
 
-      final res = await _pooled.get(
-        uri,
-        headers: _authHeaders(),
-      ).timeout(const Duration(seconds: 15));
+      final res = await _pooled
+          .get(
+            uri,
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -6030,7 +6768,8 @@ class ApiService {
       final request = http.Request('GET', uri);
       request.headers.addAll(_authHeaders());
 
-      final response = await client.send(request).timeout(const Duration(seconds: 30));
+      final response =
+          await client.send(request).timeout(const Duration(seconds: 30));
 
       if (response.statusCode != 200) {
         // Read the error body only on a refusal, before opening a file.
@@ -6104,16 +6843,18 @@ class ApiService {
     String folderName,
   ) async {
     try {
-      final res = await _pooled.post(
-        Uri.parse(
-          '$_baseUrl/api/v1/files/create-folder',
-        ),
-        headers: _authHeaders(),
-        body: jsonEncode({
-          'parent_directory': parentPath ?? '',
-          'folder_name': folderName,
-        }),
-      ).timeout(const Duration(seconds: 15));
+      final res = await _pooled
+          .post(
+            Uri.parse(
+              '$_baseUrl/api/v1/files/create-folder',
+            ),
+            headers: _authHeaders(),
+            body: jsonEncode({
+              'parent_directory': parentPath ?? '',
+              'folder_name': folderName,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -6150,17 +6891,19 @@ class ApiService {
     String conflictResolution = 'rename',
   }) async {
     try {
-      final res = await _pooled.post(
-        Uri.parse(
-          '$_baseUrl/api/v1/files/copy',
-        ),
-        headers: _authHeaders(),
-        body: jsonEncode({
-          'source_paths': sourcePaths,
-          'destination_directory': destinationDirectory,
-          'conflict_resolution': conflictResolution,
-        }),
-      ).timeout(const Duration(seconds: 60));
+      final res = await _pooled
+          .post(
+            Uri.parse(
+              '$_baseUrl/api/v1/files/copy',
+            ),
+            headers: _authHeaders(),
+            body: jsonEncode({
+              'source_paths': sourcePaths,
+              'destination_directory': destinationDirectory,
+              'conflict_resolution': conflictResolution,
+            }),
+          )
+          .timeout(const Duration(seconds: 60));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -6222,17 +6965,19 @@ class ApiService {
     String conflictResolution = 'rename',
   }) async {
     try {
-      final res = await _pooled.post(
-        Uri.parse(
-          '$_baseUrl/api/v1/files/move',
-        ),
-        headers: _authHeaders(),
-        body: jsonEncode({
-          'source_paths': sourcePaths,
-          'destination_directory': destinationDirectory,
-          'conflict_resolution': conflictResolution,
-        }),
-      ).timeout(const Duration(seconds: 60));
+      final res = await _pooled
+          .post(
+            Uri.parse(
+              '$_baseUrl/api/v1/files/move',
+            ),
+            headers: _authHeaders(),
+            body: jsonEncode({
+              'source_paths': sourcePaths,
+              'destination_directory': destinationDirectory,
+              'conflict_resolution': conflictResolution,
+            }),
+          )
+          .timeout(const Duration(seconds: 60));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -6311,12 +7056,14 @@ class ApiService {
 
   static Future<ApiResult<Map<String, double>>> fetchStorageResult() async {
     try {
-      final res = await _pooled.get(
-        Uri.parse(
-          '$_baseUrl/api/v1/storage',
-        ),
-        headers: _authHeaders(),
-      ).timeout(const Duration(seconds: 15));
+      final res = await _pooled
+          .get(
+            Uri.parse(
+              '$_baseUrl/api/v1/storage',
+            ),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -6364,7 +7111,8 @@ class ApiService {
 
   static Future<ApiResult<Map<String, PlanInfo>>> fetchPlansResult() async {
     try {
-      final res = await _pooled.get(Uri.parse('$_onlineBaseUrl/api/v1/plans'))
+      final res = await _pooled
+          .get(Uri.parse('$_onlineBaseUrl/api/v1/plans'))
           .timeout(const Duration(seconds: 10));
 
       if (res.statusCode != 200) {
@@ -6410,12 +7158,14 @@ class ApiService {
 
   static Future<ApiResult<Map<String, dynamic>>> fetchSystemInfoResult() async {
     try {
-      final res = await _pooled.get(
-        Uri.parse(
-          '$_baseUrl/api/v1/system/info',
-        ),
-        headers: _authHeaders(),
-      ).timeout(const Duration(seconds: 15));
+      final res = await _pooled
+          .get(
+            Uri.parse(
+              '$_baseUrl/api/v1/system/info',
+            ),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -6507,7 +7257,8 @@ class ApiService {
         queryParameters: refresh ? {'refresh': 'true'} : null,
       );
 
-      final res = await _pooled.get(uri, headers: _authHeaders())
+      final res = await _pooled
+          .get(uri, headers: _authHeaders())
           .timeout(const Duration(seconds: 45));
 
       if (res.statusCode == 401) {
@@ -6617,7 +7368,8 @@ class ApiService {
     String mode,
   ) async {
     try {
-      final res = await _pooled.post(
+      final res = await _pooled
+          .post(
             Uri.parse('$_baseUrl/api/v1/system/power/lid'),
             headers: _authHeaders(),
             body: jsonEncode({'mode': mode}),
@@ -6703,6 +7455,7 @@ class ApiService {
       );
     }
   }
+
   static Future<void> _saveWakeInfo(Map<String, dynamic> wake) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -6831,12 +7584,14 @@ class ApiService {
 
   static Future<LaptopReactivateResult> reactivateLaptop() async {
     try {
-      final res = await _pooled.post(
-        Uri.parse(
-          '$_baseUrl/api/v1/system/reactivate',
-        ),
-        headers: _authHeaders(),
-      ).timeout(const Duration(seconds: 15));
+      final res = await _pooled
+          .post(
+            Uri.parse(
+              '$_baseUrl/api/v1/system/reactivate',
+            ),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -6885,16 +7640,18 @@ class ApiService {
     String newName,
   ) async {
     try {
-      final res = await _pooled.post(
-        Uri.parse(
-          '$_baseUrl/api/v1/files/rename',
-        ),
-        headers: _authHeaders(),
-        body: jsonEncode({
-          'old_path': oldPath,
-          'new_name': newName,
-        }),
-      ).timeout(const Duration(seconds: 15));
+      final res = await _pooled
+          .post(
+            Uri.parse(
+              '$_baseUrl/api/v1/files/rename',
+            ),
+            headers: _authHeaders(),
+            body: jsonEncode({
+              'old_path': oldPath,
+              'new_name': newName,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -6917,15 +7674,17 @@ class ApiService {
     required String path,
   }) async {
     try {
-      final res = await _pooled.delete(
-        Uri.parse(
-          '$_baseUrl/api/v1/files/delete',
-        ),
-        headers: _authHeaders(),
-        body: jsonEncode({
-          'target_path': path,
-        }),
-      ).timeout(const Duration(seconds: 15));
+      final res = await _pooled
+          .delete(
+            Uri.parse(
+              '$_baseUrl/api/v1/files/delete',
+            ),
+            headers: _authHeaders(),
+            body: jsonEncode({
+              'target_path': path,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -6955,7 +7714,6 @@ class ApiService {
       return false;
     }
   }
-
 }
 
 /// What the laptop said about a preview request.
