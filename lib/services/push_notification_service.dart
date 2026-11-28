@@ -55,8 +55,10 @@ Future<bool> _stillCurrent(Map<String, dynamic> reg) async {
   }
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
+  // A background isolate may run before ApiService.init(), but the
+  // build-time default comes from constants, so a staging define still wins.
   final authority = _base(prefs.getString('online_backend_address') ??
-      'https://j-cloud-online.fastapicloud.dev');
+      ApiService.defaultOnlineBaseUrl);
   if (!PushNotificationPolicy.opaque(reg['barrier']) ||
       prefs.getString(_pushBarrier) != reg['barrier']) {
     return false;

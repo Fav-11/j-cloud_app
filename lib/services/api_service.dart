@@ -287,7 +287,7 @@ class ApiService {
     _localAddress = null;
     _remoteAddress = null;
     _baseUrl = 'http://127.0.0.1:8000';
-    _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+    _onlineBaseUrl = defaultOnlineBaseUrl;
 
     _connectionMode = 'offline';
     _selectedMethod = null;
@@ -806,7 +806,44 @@ class ApiService {
   static String? get activeBaseUrl =>
       _connectionMode == 'offline' ? null : _baseUrl;
 
-  static String _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+  /// The production online endpoint. A normal build always uses it.
+  static const String productionOnlineBaseUrl =
+      'https://j-cloud-online.fastapicloud.dev';
+
+  /// Build-time staging override (Package D decision D2).
+  ///
+  /// A staging build passes
+  /// `--dart-define=JCLOUD_ONLINE_BASE_URL=https://<staging-host>`.
+  /// It is ignored in release mode, so a define can never redirect a shipped
+  /// build, and a malformed value falls back to production instead of sending
+  /// credentials to whatever the define happens to contain.
+  static const String _onlineBaseUrlDefine =
+      String.fromEnvironment('JCLOUD_ONLINE_BASE_URL');
+
+  static String get defaultOnlineBaseUrl {
+    if (kReleaseMode || _onlineBaseUrlDefine.isEmpty) {
+      return productionOnlineBaseUrl;
+    }
+    final uri = Uri.tryParse(_onlineBaseUrlDefine);
+    if (uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      if (kDebugMode) {
+        print('ApiService: ignoring malformed JCLOUD_ONLINE_BASE_URL define');
+      }
+      return productionOnlineBaseUrl;
+    }
+    return _onlineBaseUrlDefine.replaceFirst(RegExp(r'/+$'), '');
+  }
+
+  /// True when this build was pointed at a staging endpoint on purpose.
+  static bool get _stagingOnlineOverrideActive =>
+      defaultOnlineBaseUrl != productionOnlineBaseUrl;
+
+  static String _onlineBaseUrl = defaultOnlineBaseUrl;
   static String get onlineBaseUrl => _onlineBaseUrl;
 
   static String? get localAddress => _localAddress;
@@ -864,7 +901,9 @@ class ApiService {
     // Online backend address
     final savedOnlineAddr = prefs.getString('online_backend_address');
 
-    if (savedOnlineAddr != null && savedOnlineAddr.isNotEmpty) {
+    if (!_stagingOnlineOverrideActive &&
+        savedOnlineAddr != null &&
+        savedOnlineAddr.isNotEmpty) {
       _onlineBaseUrl = savedOnlineAddr;
     }
 
@@ -1590,14 +1629,18 @@ class ApiService {
           // Automatically derive the Online Backend
           // from the laptop's current local address.
 
-          _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+          _onlineBaseUrl = defaultOnlineBaseUrl;
 
           final prefs = await SharedPreferences.getInstance();
 
-          await prefs.setString(
-            'online_backend_address',
-            _onlineBaseUrl,
-          );
+          // A staging build must not persist its define into the normal
+          // address preference, so a later normal build is unaffected.
+          if (!_stagingOnlineOverrideActive) {
+            await prefs.setString(
+              'online_backend_address',
+              _onlineBaseUrl,
+            );
+          }
 
           _connectionMode = 'local';
           _markMethodConnected('local');
@@ -1651,14 +1694,18 @@ class ApiService {
 
           // Automatically update Online Backend
           // using the laptop's discovered IP.
-          _onlineBaseUrl = 'https://j-cloud-online.fastapicloud.dev';
+          _onlineBaseUrl = defaultOnlineBaseUrl;
 
           final prefs = await SharedPreferences.getInstance();
 
-          await prefs.setString(
-            'online_backend_address',
-            _onlineBaseUrl,
-          );
+          // A staging build must not persist its define into the normal
+          // address preference, so a later normal build is unaffected.
+          if (!_stagingOnlineOverrideActive) {
+            await prefs.setString(
+              'online_backend_address',
+              _onlineBaseUrl,
+            );
+          }
 
           _connectionMode = 'local';
           _markMethodConnected('local');
