@@ -4332,6 +4332,15 @@ class ApiService {
   /// The pending attempt that replacement would end.
   static String? lastPairRecoveryAttemptId;
 
+  /// True when the last read-only check learned that the unfinished
+  /// pairing this phone held is gone: the account answered that no
+  /// attempt is pending while a draft was still stored here. The draft
+  /// was then discarded, because the account is the authority on
+  /// whether an attempt survives and a draft for an ended attempt can
+  /// never be resumed. Reset by the next check; read by the pairing
+  /// screen to say so honestly instead of showing a fresh start.
+  static bool lastPairRecoveryExpired = false;
+
   /// Set only after the user confirmed replacement of that attempt.
   static String? _pairReplaceAttemptId;
 
@@ -4489,6 +4498,22 @@ class ApiService {
       'Could not reach your laptop. Make sure My Cloud Server is running, '
       'then try again.';
 
+  /// A Resume timeout, which is an unknown outcome rather than a
+  /// failure (Decisions 22 and 23, E-4).
+  ///
+  /// While the laptop completes Resume it deletes the account's other
+  /// laptop sessions and mints the local session before it answers, so a
+  /// reply can be lost *after* the work is done. Reporting "could not
+  /// reach your laptop" would read as a clean failure and invite a retry
+  /// against pairing that may already have succeeded; reporting success
+  /// would be a fabrication. The honest answer is that the outcome is
+  /// not known, with the two observations that settle it.
+  static const String _pairResumeUnknownError =
+      'The laptop did not reply in time, so it is not known whether '
+      'Resume finished. Check your laptop: if it now shows your files, '
+      'Resume is done; if it still shows pairing, try Resume again. '
+      'Nothing was repeated automatically.';
+
   /// Steps 1-3. True when the laptop is showing a check code.
   ///
   /// [replaceAttemptId] is set only after the user explicitly confirmed
@@ -4540,9 +4565,27 @@ class ApiService {
     } else {
       _pairReplaceAttemptId = replaceAttemptId;
 
-      // Replacement is deliberate: the old draft and its secret end
-      // here, and the new attempt gets a new secret.
-      await PairingRecovery.clear(accountId);
+      // Deliberate replacement, but the draft is NOT cleared here.
+      //
+      // The account identifies this phone by the draft's phone id
+      // (`phone_device_id`), for the existence lookup and for the row
+      // the interrupted pairing created. Clearing the draft before the
+      // replacement is confirmed minted a NEW phone id, so a lookup
+      // then asked about an identity the account has no row for while
+      // the real interrupted attempt sat under the old one - observed
+      // on the device as a lookup with `phone_device_id=7e7a5b5a...`
+      // against a row carrying `60684bed...` (Package D section 4 F).
+      // That is how a genuine pending attempt becomes invisible and
+      // the Resume prompt disappears.
+      //
+      // Keeping the draft leaves exactly one pending attempt per phone
+      // identity: the account cancels the old attempt and creates the
+      // new one in the same transaction when the replacement reaches
+      // it. If the replacement never arrives, the old attempt is still
+      // pending and this draft still matches it, so Resume keeps
+      // working instead of stranding a live attempt on the account.
+      // The 24h draft window (and a confirmed account-side 'no attempt')
+      // are what retire an identity, never this path.
     }
 
     final draft = await PairingRecovery.ensureDraft(accountId);
@@ -4937,7 +4980,19 @@ class ApiService {
   // over that pinned LAN connection. Nothing here retries a
   // state-changing call automatically.
 
-  static const Duration _recoveryTimeout = Duration(seconds: 10);
+  // How long one account-side recovery call may take.
+  //
+  // Chosen from measurement, not preference: the recovery claim handler
+  // waits on the account row under a bounded lock_timeout of 5s, and a
+  // contended create on PostgreSQL 17.12 measured 6.6-8.8s end to end
+  // (staging/evidence/pkgd_lock_contention.txt). The previous 10s left
+  // barely one second of margin over that worst case, so a legitimate
+  // contended claim was cut off on the phone *while the server was still
+  // writing intent*. A cut-off is an unknown outcome, not a failure
+  // (Decisions 22 and 23), so the bound has to clear the work it is
+  // bounding rather than interrupt it. 30s is 3.4x the measured worst
+  // case and still well under the 24h attempt TTL.
+  static const Duration _recoveryTimeout = Duration(seconds: 30);
 
   static bool lastCancelEndedAccountAttempt = false;
 
@@ -5092,6 +5147,22 @@ class ApiService {
     } catch (e) {
       AppLog.e('ApiService', 'Recovery ticket request failed', error: e);
 
+      // A timeout is not a reachability answer (Decisions 22 and 23).
+      // The claim runs inside the recovery lock, so a request abandoned
+      // at _recoveryTimeout may already have recorded the ticket on the
+      // account. Calling that "could not be reached" would state a
+      // finished, definite thing about an unfinished, unknown one, and
+      // the natural next action - retry - would collide with the
+      // duplicate-attempt guard the account already holds.
+      if (e is TimeoutException) {
+        return ApiResult.error(
+          FailureKind.unknown,
+          'Your account did not reply in time, so it is not known '
+          'whether the unfinished pairing is still open. Nothing has '
+          'been paired again. Try Resume again.',
+        );
+      }
+
       return ApiResult.error(
         FailureKind.unreachable,
         'Your account could not be reached. Check your internet '
@@ -5140,15 +5211,41 @@ class ApiService {
     }
   }
 
-  /// Read-only check used by the pairing screen. Never changes state.
+  /// Read-only existence check used by the pairing screen and the
+  /// app-start prompt. It never starts, resumes or ends an attempt.
+  ///
+  /// A null result means the account could not be asked, which is NOT
+  /// the same as "no attempt": the normal prompt is kept either way.
   static Future<bool> checkPendingRecovery() async {
+    lastPairRecoveryExpired = false;
+
     if (!hasOnlineToken) return false;
 
     final status = await _fetchPendingRecovery();
 
     lastPairRecoveryAttemptId = status?.attemptId;
 
-    return status != null && status.pending;
+    if (status == null || status.pending) {
+      return status != null && status.pending;
+    }
+
+    // The account answered that nothing is pending. A draft still on
+    // this phone belongs to an attempt that has ended, so it is dropped
+    // now rather than left to fail its own "already ended" Resume the
+    // next time the user tries. The user is told, not left guessing.
+    final accountId = await currentAccountId();
+
+    if (accountId == null ||
+        accountId.isEmpty ||
+        await PairingRecovery.readDraft(accountId) == null) {
+      return false;
+    }
+
+    await PairingRecovery.clear(accountId);
+
+    lastPairRecoveryExpired = true;
+
+    return false;
   }
 
   /// Explicit Resume. Returns true only after the laptop delivered a
@@ -5260,7 +5357,16 @@ class ApiService {
               'user_token': _onlineToken,
             }),
           )
-          .timeout(const Duration(seconds: 30));
+          // 120s, not 30s: this is not one call but the laptop's whole
+          // recovery chain (register the device, resolve the user, end
+          // the account's other laptop sessions, refresh tokens, mint
+          // the local session), and each of those can itself wait out
+          // the 5s recovery lock. Cutting the phone off at 30s while
+          // the laptop is mid-chain would turn an unknown outcome into
+          // a reported failure after the old sessions were already
+          // revoked - the E-4 hazard. A user-visible 120s ceiling with
+          // an honest "not known" message is the safer failure mode.
+          .timeout(const Duration(seconds: 120));
 
       if (res.statusCode != 200) {
         final code = _recoveryCode(res);
@@ -5327,7 +5433,11 @@ class ApiService {
 
       return true;
     } catch (e) {
-      lastPairError = _pairUnreachableError;
+      if (e is TimeoutException) {
+        lastPairError = _pairResumeUnknownError;
+      } else {
+        lastPairError = _pairUnreachableError;
+      }
 
       AppLog.e('ApiService', 'Resume pairing failed', error: e);
 

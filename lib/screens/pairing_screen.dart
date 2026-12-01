@@ -54,6 +54,12 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
 
   bool _recoveryPending = false;
 
+  // True only after the read-only check learned the unfinished pairing
+  // this phone held is gone for good (the account answered that no
+  // attempt is pending). The stale draft was discarded at the same
+  // moment, so "RESUME PAIRING" must not be offered for it.
+  bool _recoveryEnded = false;
+
   // True only for an honest "another pairing is running" result.
   bool _pairInProgress = false;
 
@@ -82,6 +88,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
 
     setState(() {
       _recoveryPending = pending;
+      _recoveryEnded = !pending && ApiService.lastPairRecoveryExpired;
     });
   }
 
@@ -441,6 +448,18 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                                 'then tap Start pairing.',
                 textAlign: TextAlign.center,
               ),
+              if (_recoveryEnded && !showBusy) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'The pairing you had halfway done is gone for good, so '
+                  'there is nothing to resume. Start pairing again whenever '
+                  'you are ready.',
+                  style: const TextStyle(
+                    color: Colors.orange,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
               const SizedBox(height: 32),
               if (_codeShowing && !showBusy)
                 TextField(
