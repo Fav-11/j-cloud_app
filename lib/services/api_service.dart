@@ -251,6 +251,10 @@ class ApiService {
   /// TESTING SEAM: read the current phone refresh token value for tests.
   static String? get phoneRefreshTokenForTesting => _phoneRefreshToken;
 
+  /// TESTING SEAM: read the /system/pair submit timeout so a test can hold
+  /// the budget against the laptop's measured worst case.
+  static Duration get pairingSubmitTimeoutForTesting => _pairingSubmitTimeout;
+
   /// TESTING SEAM: set auth state for tests without making HTTP calls.
   static void setAuthStateForTesting({
     String? onlineToken,
@@ -4498,6 +4502,39 @@ class ApiService {
       'Could not reach your laptop. Make sure My Cloud Server is running, '
       'then try again.';
 
+  /// A pairing-submit timeout, which is an unknown outcome rather than a
+  /// failure (Decisions 22 and 23, E-4).
+  ///
+  /// /api/v1/system/pair bounds strictly more work than a Resume claim: the
+  /// laptop refreshes the online token against the account backend,
+  /// registers the device with the account backend, resolves the local
+  /// user, drops the superseded sessions and stores two tokens before it
+  /// answers. Measured end to end at 42.7s on 2026-12-05 (see the backend
+  /// repo's PAIR_SYSTEM_PAIR_TIMEOUT_FIX_DESIGN.md section 1), so a reply can
+  /// be lost *after* that work is finished -- the laptop's own log shows
+  /// "Active pairing saved" landing after the phone had stopped listening.
+  /// Reporting "could not reach your laptop" would read as a clean failure
+  /// and invite a retry against a pairing that may already have succeeded;
+  /// reporting success would be a fabrication. The honest answer is that
+  /// the outcome is not known, with the two observations that settle it.
+  static const String _pairSubmitTimeoutError =
+      'Your laptop did not reply in time, so it is not known whether pairing '
+      'finished. Check your laptop: if it now shows your files, pairing is '
+      'done; if it still shows the code, tap Start pairing again. Nothing was '
+      'repeated automatically.';
+
+  /// How long one /api/v1/system/pair submit may take.
+  ///
+  /// Chosen from measurement, not preference, for the same reason
+  /// [_recoveryTimeout] is 30s: a cut-off is an unknown outcome, not a
+  /// failure (Decisions 22 and 23), so the bound has to clear the work it is
+  /// bounding rather than interrupt it. The previous 20s was *half* the
+  /// measured worst case, so a legitimate pairing was cut off on the phone
+  /// while the server was still writing intent. 60s is 1.4x that worst case
+  /// and still inside the pairing session TTL, so a phone cannot hold a
+  /// session open indefinitely.
+  static const Duration _pairingSubmitTimeout = Duration(seconds: 60);
+
   /// A Resume timeout, which is an unknown outcome rather than a
   /// failure (Decisions 22 and 23, E-4).
   ///
@@ -4840,7 +4877,7 @@ class ApiService {
               },
             }),
           )
-          .timeout(const Duration(seconds: 20));
+          .timeout(_pairingSubmitTimeout);
 
       // The reply carries the session, so only the status is logged.
       if (kDebugMode) {
@@ -4959,7 +4996,13 @@ class ApiService {
 
       return false;
     } catch (e) {
-      lastPairError = _pairUnreachableError;
+      // A cut-off is an unknown outcome, not a failure. The earlier
+      // /pair/start on this same pinned connection already proved the
+      // laptop is reachable, so "could not reach your laptop" would be a
+      // claim the trace disproves.
+      lastPairError = e is TimeoutException
+          ? _pairSubmitTimeoutError
+          : _pairUnreachableError;
 
       AppLog.e('ApiService', 'Secure pairing failed', error: e);
 
