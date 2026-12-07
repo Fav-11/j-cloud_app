@@ -22,6 +22,7 @@ import 'http_pool.dart';
 import 'pairing_recovery.dart';
 import 'phone_device_identity.dart';
 import 'paired_laptop_device_id.dart';
+import 'relay_e2e.dart';
 import 'relay_service.dart';
 
 /// Result of asking the laptop to reactivate itself.
@@ -229,6 +230,72 @@ class LocalRenewalResult {
 class ApiService {
   static String _baseUrl = 'http://127.0.0.1:8000';
 
+  // ------------------------------------------------------------
+  // TUNNEL E2E (Cloudflare Quick Tunnel)
+  // ------------------------------------------------------------
+  //
+  // Cloudflare terminates TLS on the Quick Tunnel, so request and
+  // response bodies are encrypted with the relay's existing wire
+  // format (RelayE2e: u8 version | 12B nonce | ct+tag).
+  //
+  // The key is minted by the online backend and read from the
+  // ONLINE device list, over the account-authenticated channel.
+  // It is never fetched from the laptop: that answer travels through
+  // the tunnel the key protects.
+  //
+  // Scope is JSON endpoints only. Upload, download and preview stream
+  // file bytes; whole-body AES-GCM would buffer whole files.
+  static Uint8List? _tunnelE2EKey;
+  static int _tunnelE2EEpoch = 0;
+  static String? _tunnelE2eHost;
+
+  static const List<String> _tunnelE2ePrefixes = <String>[
+    '/api/v1/files/browse',
+    '/api/v1/files/rename',
+    '/api/v1/files/delete',
+    '/api/v1/files/copy',
+    '/api/v1/files/move',
+    '/api/v1/folders/allow',
+    '/api/v1/folders/allowed',
+    '/api/v1/storage',
+    '/api/v1/exports',
+    '/api/v1/system/info',
+    '/api/v1/system/restart',
+  ];
+
+  static bool _isTunnelE2ePath(String path) =>
+      _tunnelE2ePrefixes.any(path.startsWith);
+
+  /// Test seam: point _baseUrl at a local test server.
+  @visibleForTesting
+  static void setBaseUrlForTesting(String? base) {
+    _baseUrl = base ?? 'http://127.0.0.1:8000';
+  }
+
+  /// Test seam: replace the network resolution step so a resume retry
+  /// does not attempt real discovery/relay setup.
+  @visibleForTesting
+  static Future<bool> Function()? resolveActiveUrlForTesting;
+
+  /// Test seam: install a tunnel key without an online round trip.
+  @visibleForTesting
+  static void setTunnelE2eKeyForTesting(String? base64Key, {int epoch = 1}) {
+    _tunnelE2EKey = RelayE2e.decodeKey(base64Key);
+    _tunnelE2EEpoch = epoch;
+    _tunnelE2eHost = null;
+  }
+
+  /// Test seam: bind the E2E layer to a host (normally the tunnel URL).
+  @visibleForTesting
+  static void setTunnelE2eHostForTesting(String? host) {
+    _tunnelE2eHost = host;
+  }
+
+  /// Test seam: wrap a client in the tunnel E2E layer.
+  @visibleForTesting
+  static http.Client tunnelE2eClientForTesting(http.Client inner) =>
+      _TunnelE2eClient(inner);
+
   // Two separate tokens:
   // Online token = accounts, registration, login, billing, devices
   // Local token = laptop file server access
@@ -312,6 +379,7 @@ class ApiService {
     _subscriptionTrialExpiresAt = null;
     _subscriptionTrialDaysRemaining = null;
     _subscriptionTrialEligible = false;
+    _subscriptionCanBuyPremium = true;
     _subscriptionLastData = null;
     _subscriptionFetchedAt = null;
 
@@ -500,13 +568,27 @@ class ApiService {
   // activation, so this value can never grant a trial by itself.
   static bool _subscriptionTrialEligible = false;
 
+  // Rule B hint from the backend: FALSE when Premium requires Basic
+  // first. Fail-open on an absent field or a failed fetch — the
+  // backend refuses the purchase either way, so a stale TRUE can only
+  // cost a refused tap, never a wrong entitlement.
+  static bool _subscriptionCanBuyPremium = true;
+
   static String get subscriptionPlan => _subscriptionPlan;
   static String get subscriptionStatus => _subscriptionStatus;
   static bool get subscriptionIsTrial => _subscriptionIsTrial;
   static bool get subscriptionTrialEligible => _subscriptionTrialEligible;
+  static bool get subscriptionCanBuyPremium => _subscriptionCanBuyPremium;
   static String? get subscriptionTrialExpiresAt => _subscriptionTrialExpiresAt;
   static int? get subscriptionTrialDaysRemaining =>
       _subscriptionTrialDaysRemaining;
+
+  /// Parses the backend's `can_buy_premium` hint.
+  ///
+  /// Only an explicit `false` hides the upgrade; a missing field
+  /// (older backend) keeps it visible. The payment endpoint is the
+  /// authority, so this is presentation only.
+  static bool parseCanBuyPremium(Object? value) => value != false;
 
   static VoidCallback? onUnauthorized;
 
@@ -1064,6 +1146,10 @@ class ApiService {
       if (relayUrl != null && relayUrl.isNotEmpty) {
         AppLog.i('ApiService', 'Relay tunnel established -> $relayUrl');
 
+        // Relay traffic is already encrypted end to end at the mux
+        // layer; do not apply or expect HTTP E2E there.
+        _clearTunnelE2eKey();
+
         return relayUrl;
       }
 
@@ -1081,6 +1167,28 @@ class ApiService {
             tunnelUrl.toString(),
           );
 
+          // Capture the tunnel key from the SAME row that supplied the
+          // URL. It is minted by the backend and delivered here, over
+          // the online channel — never through the tunnel.
+          final key = RelayE2e.decodeKey(
+            device['tunnel_e2e_key'] as String?,
+          );
+
+          if (key != null) {
+            _tunnelE2EKey = key;
+            _tunnelE2EEpoch = (device['tunnel_e2e_epoch'] as int?) ?? 0;
+            _tunnelE2eHost = Uri.tryParse(url)?.host;
+
+            AppLog.i(
+              'ApiService',
+              'Tunnel E2E ready, epoch=$_tunnelE2EEpoch',
+            );
+          } else {
+            // Older laptop build: no key issued yet. Stay plaintext
+            // until the backend/laptop side has rolled out.
+            _clearTunnelE2eKey();
+          }
+
           AppLog.i(
               'ApiService', 'Remote laptop found via tunnel fallback -> $url');
 
@@ -1094,6 +1202,72 @@ class ApiService {
     }
 
     return null;
+  }
+
+  static void _clearTunnelE2eKey() {
+    _tunnelE2EKey = null;
+    _tunnelE2EEpoch = 0;
+    _tunnelE2eHost = null;
+  }
+
+  /// Re-read the laptop's tunnel key from the online backend.
+  ///
+  /// The episode changes when the laptop re-registers (a new Quick
+  /// Tunnel URL), so a stale key is expected rather than exceptional.
+  /// Returns true when a key was found.
+  static Future<bool> _refreshTunnelE2eKey() async {
+    try {
+      final response = await _onlineGet('/api/v1/devices');
+
+      if (response == null || response.statusCode != 200) {
+        return false;
+      }
+
+      final data = jsonDecode(response.body);
+      final devices = data is Map ? data['devices'] : null;
+
+      if (devices is! List) {
+        return false;
+      }
+
+      final currentHost = Uri.tryParse(_baseUrl)?.host;
+
+      for (final device in devices) {
+        if (device is! Map) continue;
+
+        final key = RelayE2e.decodeKey(device['tunnel_e2e_key'] as String?);
+
+        if (key == null) continue;
+
+        final tunnelUrl = device['tunnel_url']?.toString();
+        final tunnelHost = tunnelUrl == null || tunnelUrl.isEmpty
+            ? null
+            : Uri.tryParse(_formatUrl(tunnelUrl))?.host;
+
+        // Bind to the host this session actually uses, so a second
+        // laptop's key can never be applied to this one.
+        if (currentHost != null &&
+            tunnelHost != null &&
+            currentHost != tunnelHost) {
+          continue;
+        }
+
+        _tunnelE2EKey = key;
+        _tunnelE2EEpoch = (device['tunnel_e2e_epoch'] as int?) ?? 0;
+        _tunnelE2eHost = tunnelHost ?? currentHost;
+
+        AppLog.i(
+          'ApiService',
+          'Tunnel E2E key refreshed, epoch=$_tunnelE2EEpoch',
+        );
+
+        return true;
+      }
+    } catch (e) {
+      AppLog.w('ApiService', 'Tunnel E2E key refresh failed: $e');
+    }
+
+    return false;
   }
 
   static Future<bool> hasValidLocalSession() async {
@@ -1539,6 +1713,9 @@ class ApiService {
   // ------------------------------------------------------------
 
   static Future<bool> resolveActiveUrl() async {
+    final override = resolveActiveUrlForTesting;
+    if (override != null) return override();
+
     // Shared resolution lock: serialises concurrent callers so an older
     // asynchronous operation cannot overwrite a newer successful result.
     final inFlight = _resolveFlight;
@@ -2243,7 +2420,7 @@ class ApiService {
   /// Carries no default headers and no identity of its own - authorization
   /// stays per-request, and idle sockets are keyed per host:port origin,
   /// so nothing here changes which token reaches which server.
-  static http.Client get _pooled => HttpPool.client;
+  static http.Client get _pooled => _TunnelE2eClient(HttpPool.client);
 
   static void _clearImageCache() {
     try {
@@ -2500,6 +2677,7 @@ class ApiService {
     _subscriptionTrialExpiresAt = null;
     _subscriptionTrialDaysRemaining = null;
     _subscriptionTrialEligible = false;
+    _subscriptionCanBuyPremium = true;
 
     _remoteAddress = null;
     _connectionMode = 'offline';
@@ -3510,6 +3688,10 @@ class ApiService {
         _subscriptionIsTrial = data['is_trial'] == true;
 
         _subscriptionTrialEligible = data['trial_eligible'] == true;
+
+        _subscriptionCanBuyPremium = parseCanBuyPremium(
+          data['can_buy_premium'],
+        );
 
         final trialExpiresAt = data['trial_expires_at']?.toString();
         _subscriptionTrialExpiresAt =
@@ -6954,30 +7136,218 @@ class ApiService {
     /// F4: report the laptop's refusal without changing the File? API.
     void Function(ApiFailure failure)? onFailure,
   }) async {
+    // Resumable download — phone half of B2
+    // (RELAY_DOWNLOAD_STABILITY_FIX_DESIGN.md §4.3). Track the received
+    // offset and the resume token across attempts. After a mid-body drop
+    // the local proxy may be gone, so re-establish the base URL first,
+    // then retry with `Range: bytes=<received>-` plus
+    // `X-JCloud-Download-Token` and append to the sink. A 200 on a
+    // continuation means the Range was ignored or the file changed:
+    // truncate and restart from zero. A 403 download_session_invalid
+    // means the token is no good (e.g. the laptop restarted): restart
+    // from zero without it, which pays one new allowance. Attempts are
+    // capped with backoff.
+    const maxAttempts = 5;
+    const tokenHeader = 'x-jcloud-download-token';
+    const invalidSessionCode = 'download_session_invalid';
+
     final client = http.Client();
 
     try {
-      final uri = Uri.parse(
-        '$_baseUrl/api/v1/files/download',
-      ).replace(
-        queryParameters: {
-          'file_path': filePath,
-        },
-      );
+      final file = File(savePath);
+      var received = 0;
+      var total = -1;
+      String? resumeToken;
+      var zeroRestarts = 0;
 
-      final request = http.Request('GET', uri);
-      request.headers.addAll(_authHeaders());
+      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+        // Already holding the whole file: nothing left to request.
+        if (total > 0 && received >= total) {
+          onProgress?.call(1.0);
+          return file;
+        }
 
-      final response =
-          await client.send(request).timeout(const Duration(seconds: 30));
+        final canResume =
+            received > 0 && resumeToken != null && resumeToken.isNotEmpty;
+        if (!canResume) {
+          received = 0;
+        }
 
-      if (response.statusCode != 200) {
-        // Read the error body only on a refusal, before opening a file.
-        // Successful downloads still stream directly to disk.
+        if (canResume) {
+          // The proxy that served the previous attempt may be closed
+          // (relay session drop); re-resolve so the retry uses the
+          // CURRENT base URL — the proxy port can change.
+          try {
+            await resolveActiveUrl();
+          } catch (_) {
+            // Keep the current _baseUrl; the attempt cap bounds us.
+          }
+        }
+
+        final uri = Uri.parse(
+          '$_baseUrl/api/v1/files/download',
+        ).replace(
+          queryParameters: {
+            'file_path': filePath,
+          },
+        );
+
+        final request = http.Request('GET', uri);
+        request.headers.addAll(_authHeaders());
+        if (canResume) {
+          request.headers['Range'] = 'bytes=$received-';
+          request.headers[tokenHeader] = resumeToken;
+        }
+
+        final http.StreamedResponse response;
+        try {
+          response =
+              await client.send(request).timeout(const Duration(seconds: 30));
+        } catch (e) {
+          // Could not even reach the laptop. Only a continuation is
+          // worth retrying; a fresh transfer fails as before.
+          if (canResume && attempt < maxAttempts) {
+            if (kDebugMode) {
+              print('ApiService: streamed download send failed at byte '
+                  '$received -> $e');
+            }
+            await Future.delayed(Duration(milliseconds: 300 * attempt));
+            continue;
+          }
+          rethrow;
+        }
+
         if (response.statusCode == 401) {
           await _handleUnauthorized();
+          final refusal = await http.Response.fromStream(response);
+          onFailure?.call(_failureFromResponse(refusal));
+          return null;
         }
+
+        if (response.statusCode == 200 || response.statusCode == 206) {
+          // A 200 on a continuation means the Range was ignored or the
+          // file changed: this body is a fresh transfer, truncate first.
+          // A 206 must start exactly at `received` or it cannot be
+          // appended.
+          var append = false;
+          if (response.statusCode == 206) {
+            final match = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(
+              response.headers['content-range'] ?? '',
+            );
+            if (match == null || int.parse(match.group(1)!) != received) {
+              // Body does not line up with what we hold: drop the
+              // partial file and let the loop restart without a Range.
+              received = 0;
+              resumeToken = null;
+              await response.stream.drain();
+              continue;
+            }
+            append = true;
+            final rangeTotal = int.parse(match.group(3)!);
+            if (rangeTotal > 0) {
+              total = rangeTotal;
+              onTotalBytes?.call(total);
+            }
+          } else {
+            if (canResume) {
+              received = 0;
+            }
+            total = response.contentLength ?? -1;
+            if (onTotalBytes != null) {
+              onTotalBytes(total);
+            }
+          }
+
+          // The server rotates the token on every response.
+          final newToken = response.headers[tokenHeader];
+          if (newToken != null && newToken.isNotEmpty) {
+            resumeToken = newToken;
+          }
+
+          final sink = file.openWrite(
+            mode: append ? FileMode.append : FileMode.write,
+          );
+
+          try {
+            await for (final chunk in response.stream) {
+              if (isCancelled != null && isCancelled()) {
+                await sink.close();
+                try {
+                  if (await file.exists()) {
+                    await file.delete();
+                  }
+                } catch (_) {
+                  // best-effort cleanup
+                }
+                return null;
+              }
+
+              sink.add(chunk);
+              received += chunk.length;
+
+              if (onProgress != null && total > 0) {
+                onProgress(received / total);
+              }
+            }
+          } catch (e) {
+            // Mid-body drop (relay session close, lost connection):
+            // keep what was written and retry from `received`.
+            await sink.close();
+            if (attempt >= maxAttempts) {
+              onFailure?.call(_failureFromException(e));
+              return null;
+            }
+            if (kDebugMode) {
+              print('ApiService: streamed download interrupted at byte '
+                  '$received -> $e');
+            }
+            await Future.delayed(Duration(milliseconds: 300 * attempt));
+            continue;
+          }
+          await sink.close();
+
+          if (total > 0 && received >= total) {
+            onProgress?.call(1.0);
+            return file;
+          }
+          if (total > 0 && received < total && attempt < maxAttempts) {
+            // Clean EOF but short: the token is still valid, fetch the
+            // rest from `received`.
+            continue;
+          }
+          if (total > 0 && received < total) {
+            onFailure?.call(ApiFailure(
+              kind: FailureKind.unknown,
+              message: defaultMessageFor(FailureKind.unknown),
+              scope: ApiScope.laptop,
+              cause: 'truncated body',
+            ));
+            return null;
+          }
+
+          // Total unknown (chunked): trust the clean EOF.
+          onProgress?.call(1.0);
+          return file;
+        }
+
+        // Read the error body only on a refusal, before opening a file.
         final refusal = await http.Response.fromStream(response);
+
+        if (response.statusCode == 403 &&
+            _errorCode(refusal) == invalidSessionCode) {
+          // Token missing/forged/expired/spent (e.g. the laptop
+          // restarted): restart from zero, once, without the token.
+          // That pays one new allowance.
+          if (zeroRestarts >= 1 || attempt >= maxAttempts) {
+            onFailure?.call(_failureFromResponse(refusal));
+            return null;
+          }
+          zeroRestarts++;
+          received = 0;
+          resumeToken = null;
+          continue;
+        }
+
         onFailure?.call(_failureFromResponse(refusal));
         if (kDebugMode) {
           print(
@@ -6986,46 +7356,13 @@ class ApiService {
         return null;
       }
 
-      final total = response.contentLength ?? -1;
-      var received = 0;
-
-      if (onTotalBytes != null) {
-        onTotalBytes(total);
-      }
-
-      final file = File(savePath);
-      final sink = file.openWrite();
-
-      try {
-        await for (final chunk in response.stream) {
-          if (isCancelled != null && isCancelled()) {
-            await sink.close();
-            try {
-              if (await file.exists()) {
-                await file.delete();
-              }
-            } catch (_) {
-              // best-effort cleanup
-            }
-            return null;
-          }
-
-          sink.add(chunk);
-          received += chunk.length;
-
-          if (onProgress != null && total > 0) {
-            onProgress(received / total);
-          }
-        }
-      } finally {
-        await sink.close();
-      }
-
-      if (onProgress != null) {
-        onProgress(1.0);
-      }
-
-      return file;
+      onFailure?.call(ApiFailure(
+        kind: FailureKind.unreachable,
+        message: defaultMessageFor(FailureKind.unreachable),
+        scope: ApiScope.laptop,
+        cause: 'max download attempts reached',
+      ));
+      return null;
     } catch (e) {
       if (kDebugMode) {
         print('ApiService: streamed download error -> $e');
@@ -8087,4 +8424,139 @@ class ExportJobStatus {
   final String? jobId;
   final String? provider;
   final String? fileName;
+}
+
+/// Thrown when a tunnel E2E response is missing the encryption marker.
+class TunnelE2eException implements Exception {
+  final String message;
+
+  const TunnelE2eException(this.message);
+
+  @override
+  String toString() => 'TunnelE2eException: $message';
+}
+
+/// Host-scoped tunnel E2E client.
+///
+/// The same pooled client carries laptop and online-backend requests,
+/// and `/api/v1/devices` exists on both authorities. Scoping every
+/// decision to the laptop's tunnel host is what stops the key-fetch
+/// call itself from being encrypted — and from being sent to the
+/// wrong authority.
+class _TunnelE2eClient extends http.BaseClient {
+  _TunnelE2eClient(this._inner);
+
+  final http.Client _inner;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final key = ApiService._tunnelE2EKey;
+    final host = ApiService._tunnelE2eHost;
+
+    final scoped = key != null &&
+        host != null &&
+        request.url.host == host &&
+        ApiService._isTunnelE2ePath(request.url.path);
+
+    // Multipart uploads are outside the E2E scope by design: they must
+    // not be JSON-encoded or buffered into one GCM message.
+    if (!scoped || request is! http.Request) {
+      return _inner.send(request);
+    }
+
+    final plaintext = request.bodyBytes;
+
+    final response = await _sendEncrypted(request, plaintext, key);
+
+    // Epoch mismatch: the laptop rotated its key (a new Quick Tunnel
+    // URL) and could not decrypt this request. Re-read the device list
+    // once and retry exactly once.
+    if (response.statusCode == 400 &&
+        response.headers['x-jcloud-error'] == 'tunnel_e2e_decrypt_failed' &&
+        plaintext.isNotEmpty &&
+        await ApiService._refreshTunnelE2eKey()) {
+      final retryKey = ApiService._tunnelE2EKey;
+
+      if (retryKey != null && !_sameKey(retryKey, key)) {
+        return _sendEncrypted(_clone(request, plaintext), plaintext, retryKey);
+      }
+    }
+
+    return response;
+  }
+
+  Future<http.StreamedResponse> _sendEncrypted(
+    http.Request request,
+    Uint8List plaintext,
+    Uint8List key,
+  ) async {
+    request.headers['X-JCloud-E2E'] = 'v1';
+
+    if (plaintext.isNotEmpty) {
+      request.bodyBytes = RelayE2e.encrypt(key, plaintext);
+    }
+
+    final response = await _inner.send(request);
+    final bytes = Uint8List.fromList(await response.stream.toBytes());
+    final marked = response.headers['x-jcloud-e2e'] == 'v1';
+
+    if (!marked) {
+      // Downgrade protection: once the laptop has published a key for
+      // this host, a successful plaintext answer for a scoped path
+      // means the marker was stripped in transit.
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        throw const TunnelE2eException(
+          'Tunnel E2E response was not encrypted.',
+        );
+      }
+
+      return _rebuild(response, bytes, response.headers);
+    }
+
+    final decrypted = RelayE2e.decrypt(key, bytes);
+
+    final headers = Map<String, String>.from(response.headers)
+      ..remove('x-jcloud-e2e')
+      ..remove('content-encoding')
+      ..['content-length'] = decrypted.length.toString();
+
+    return _rebuild(response, decrypted, headers);
+  }
+
+  http.StreamedResponse _rebuild(
+    http.StreamedResponse response,
+    List<int> bytes,
+    Map<String, String> headers,
+  ) {
+    return http.StreamedResponse(
+      Stream<List<int>>.value(bytes),
+      response.statusCode,
+      headers: headers,
+      request: response.request,
+      reasonPhrase: response.reasonPhrase,
+    );
+  }
+
+  http.Request _clone(http.Request original, Uint8List body) {
+    final headers = Map<String, String>.from(original.headers)
+      ..remove('content-length')
+      ..remove('Content-Length');
+
+    return http.Request(original.method, original.url)
+      ..headers.addAll(headers)
+      ..followRedirects = original.followRedirects
+      ..maxRedirects = original.maxRedirects
+      ..persistentConnection = original.persistentConnection
+      ..bodyBytes = body;
+  }
+
+  bool _sameKey(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+
+    return true;
+  }
 }
