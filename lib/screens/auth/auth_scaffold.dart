@@ -2,7 +2,7 @@
 //
 // The shared shell for the three auth screens (sign in, create account,
 // forgot password). It owns the one decorative background (a deep-olive
-// two-stop gradient), the luminous orb, and the local input theme, so
+// two-stop gradient), the app logo mark, and the local input theme, so
 // the three screens differ only in their content.
 //
 // Layout contract (same as connection_screen.dart, Package D defect 3):
@@ -78,36 +78,25 @@ class AuthScaffold extends StatelessWidget {
   }
 }
 
-/// A small luminous orb: the one decorative element on the auth screens.
+/// The app logo mark at the top of each auth screen.
 ///
-/// 52 dp, inside the requested 40–56 dp range, with a radial gradient
-/// from [AppColors.accentLight] through [AppColors.accent] to
-/// [AppColors.authOrbRim] and the app's ambient glow. Purely decorative,
-/// so it is excluded from semantics.
-class AuthOrb extends StatelessWidget {
-  const AuthOrb({super.key, this.size = 52});
+/// The same asset the splash screen and home header use, at the same
+/// 52 dp slot the orb occupied so the confirmed layout is unchanged.
+/// Purely decorative, so it is excluded from semantics.
+class AuthLogo extends StatelessWidget {
+  const AuthLogo({super.key, this.size = 52});
 
   final double size;
 
   @override
   Widget build(BuildContext context) {
     return ExcludeSemantics(
-      child: Container(
+      child: Image.asset(
+        'assets/brand/jc_logo.png',
         width: size,
         height: size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: const RadialGradient(
-            center: Alignment(-0.3, -0.35),
-            colors: [
-              AppColors.accentLight,
-              AppColors.accent,
-              AppColors.authOrbRim,
-            ],
-            stops: [0.0, 0.55, 1.0],
-          ),
-          boxShadow: AppGlow.strong,
-        ),
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.high,
       ),
     );
   }

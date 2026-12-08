@@ -62,7 +62,7 @@ class _SignInScreenState extends State<SignInScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Center(child: AuthOrb()),
+              const Center(child: AuthLogo()),
               const SizedBox(height: AppSpacing.lg),
               Text(
                 'Welcome Back!',

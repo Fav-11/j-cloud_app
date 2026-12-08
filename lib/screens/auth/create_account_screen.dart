@@ -56,7 +56,7 @@ class _CreateAccountScreenState extends State<CreateAccountScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Center(child: AuthOrb()),
+              const Center(child: AuthLogo()),
               const SizedBox(height: AppSpacing.lg),
               Text(
                 'Create Your Account?',
