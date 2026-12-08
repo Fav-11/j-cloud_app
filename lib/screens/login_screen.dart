@@ -1,16 +1,41 @@
 // lib/screens/login_screen.dart
-import 'package:flutter/foundation.dart';
+//
+// The auth entry point. LoginScreen is a const-constructible shell that
+// shows one of three screens — Sign in, Create account, Forgot password —
+// and keeps every network/auth behaviour exactly as it was:
+//
+//   * ApiService.loginResult / registerResult
+//   * ApiService.fetchSubscriptionStatus (warms the plan cache)
+//   * ApiService.hasValidLocalSession -> RootShell(showPairPrompt:)
+//   * Google through googleSignInResult + the link dialog + linkGoogleResult
+//
+// Presentation lives in lib/screens/auth/.
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import '../widgets/brand_icon.dart';
-import '../widgets/entrance_item.dart';
-import '../widgets/pressable_scale.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
 import '../services/api_service.dart';
 import '../services/cloud/google_drive_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
-
+import '../widgets/app_snack_bar.dart';
+import 'auth/create_account_screen.dart';
+import 'auth/forgot_password_screen.dart';
+import 'auth/sign_in_screen.dart';
 import 'root_shell.dart';
+
+/// Public Windows Server installer page. The same URL is used by the
+/// Settings tile; downloading it does not require an account.
+const String _windowsServerDownloadUrl =
+    'https://jcloudweb.jtechcloud.workers.dev/download';
+
+/// Prefill only: the typed email is remembered locally so the sign-in
+/// form is ready next time. It promises no session semantics.
+const String _rememberedEmailKey = 'auth_remembered_email';
+
+enum _AuthMode { signIn, register, forgotPassword }
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -20,13 +45,81 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
+  final _nameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
-  final _userCtrl = TextEditingController();
 
-  bool _isRegistering = false;
+  _AuthMode _mode = _AuthMode.signIn;
+
   bool _isLoading = false;
+  bool _rememberMe = false;
+
   String? _errorMessage;
+  String? _resetMessage;
+  bool _resetVisible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRememberedEmail();
+  }
+
+  Future<void> _loadRememberedEmail() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_rememberedEmailKey);
+
+    if (!mounted || saved == null || saved.isEmpty) return;
+
+    // Never overwrite something the user has already typed while the
+    // preference load was in flight.
+    if (_emailCtrl.text.isNotEmpty) return;
+
+    setState(() {
+      _emailCtrl.text = saved;
+      _rememberMe = true;
+    });
+  }
+
+  Future<void> _persistRememberedEmail(String email) async {
+    final prefs = await SharedPreferences.getInstance();
+
+    if (_rememberMe) {
+      await prefs.setString(_rememberedEmailKey, email);
+    } else {
+      await prefs.remove(_rememberedEmailKey);
+    }
+  }
+
+  void _showMode(_AuthMode mode) {
+    setState(() {
+      _mode = mode;
+      _errorMessage = null;
+      _resetVisible = false;
+    });
+  }
+
+  /// Opens the public installer page without creating or signing in to
+  /// an account. Account access remains required for pairing and files.
+  Future<void> _downloadWindowsServer() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final uri = Uri.parse(_windowsServerDownloadUrl);
+
+    try {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } else {
+        AppSnackBar.error(
+          messenger,
+          'Could not open the download page. Try again later.',
+        );
+      }
+    } catch (_) {
+      AppSnackBar.error(
+        messenger,
+        'Could not open the download page. Try again later.',
+      );
+    }
+  }
 
   Future<void> _submit() async {
     if (_isLoading) return;
@@ -38,11 +131,12 @@ class _LoginScreenState extends State<LoginScreen> {
 
     final email = _emailCtrl.text.trim();
     final password = _passCtrl.text.trim();
-    final username = _userCtrl.text.trim();
+    final name = _nameCtrl.text.trim();
+    final registering = _mode == _AuthMode.register;
 
     if (email.isEmpty ||
         password.isEmpty ||
-        (_isRegistering && username.isEmpty)) {
+        (registering && name.isEmpty)) {
       if (!mounted) return;
 
       setState(() {
@@ -54,56 +148,49 @@ class _LoginScreenState extends State<LoginScreen> {
     }
 
     // D06 (Batch 4b): the typed versions say why sign-in failed.
-    final result = _isRegistering
-        ? await ApiService.registerResult(
-            email,
-            username,
-            password,
-          )
-        : await ApiService.loginResult(
-            email,
-            password,
-          );
+    final result = registering
+        ? await ApiService.registerResult(email, name, password)
+        : await ApiService.loginResult(email, password);
 
     if (!mounted) return;
 
     setState(() => _isLoading = false);
 
     if (result.isSuccess) {
-      final subscription = await ApiService.fetchSubscriptionStatus();
-
-      if (kDebugMode) {
-        print('MY SUBSCRIPTION: $subscription');
+      if (!registering) {
+        await _persistRememberedEmail(email);
       }
+
+      // Warms the plan cache for the rest of the app.
+      await ApiService.fetchSubscriptionStatus();
 
       // ------------------------------------------------------------
       // A1 (login path): being signed in must not depend on the laptop.
       //
-      // The account lives on the Online Backend, reachable whether or not
-      // the laptop is on. The previous behaviour sent a signed-in user to
-      // the pairing screen whenever the laptop was unreachable - a dead
-      // end, since pairing itself needs the laptop.
+      // The account lives on the Online Backend, reachable whether or
+      // not the laptop is on. The previous behaviour sent a signed-in
+      // user to the pairing screen whenever the laptop was unreachable —
+      // a dead end, since pairing itself needs the laptop.
       //
-      // Now: always continue into the app. If this phone is not yet paired
-      // (or the laptop is off), the user lands in RootShell with a
-      // persistent prompt to pair, and account/billing still work.
+      // Now: always continue into the app. If this phone is not yet
+      // paired (or the laptop is off), the user lands in RootShell with
+      // a persistent prompt to pair, and account/billing still work.
       // ------------------------------------------------------------
 
       final alreadyPaired = await ApiService.hasValidLocalSession();
 
       if (!mounted) return;
 
-      // A temporary verification failure is not evidence of lost pairing:
-      // do not greet a paired user with the pair prompt during an outage.
+      // A temporary verification failure is not evidence of lost
+      // pairing: do not greet a paired user with the pair prompt during
+      // an outage.
       final showPairPrompt =
           !alreadyPaired && !ApiService.lastLocalSessionCheckTemporary;
 
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
-          builder: (_) => RootShell(
-            showPairPrompt: showPairPrompt,
-          ),
+          builder: (_) => RootShell(showPairPrompt: showPairPrompt),
         ),
       );
     } else {
@@ -112,6 +199,50 @@ class _LoginScreenState extends State<LoginScreen> {
             result.failure?.message ?? 'Sign-in failed. Please try again.';
       });
     }
+  }
+
+  Future<void> _sendResetCode() async {
+    if (_isLoading) return;
+
+    final email = _emailCtrl.text.trim();
+
+    if (!_looksLikeEmail(email)) {
+      setState(() {
+        _errorMessage = 'Enter a valid email address.';
+        _resetVisible = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+      _resetVisible = false;
+    });
+
+    // The service layer owns the truth about this feature. Today it
+    // answers "not available"; when the backend grows a reset endpoint,
+    // only ApiService.requestPasswordResetResult changes.
+    final result = await ApiService.requestPasswordResetResult(email);
+
+    if (!mounted) return;
+
+    setState(() {
+      _isLoading = false;
+      _resetMessage = result.message;
+      _resetVisible = true;
+    });
+  }
+
+  bool _looksLikeEmail(String value) {
+    return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value);
+  }
+
+  void _showAppleUnavailable() {
+    AppSnackBar.show(
+      ScaffoldMessenger.of(context),
+      "Sign in with Apple isn't available yet. Use Google or your email.",
+    );
   }
 
   // ------------------------------------------------------------
@@ -197,11 +328,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   /// After a Google sign-in: the same steps as after an email sign-in.
   Future<void> _enterApp() async {
-    final subscription = await ApiService.fetchSubscriptionStatus();
-
-    if (kDebugMode) {
-      print('MY SUBSCRIPTION: $subscription');
-    }
+    await ApiService.fetchSubscriptionStatus();
 
     final alreadyPaired = await ApiService.hasValidLocalSession();
 
@@ -213,199 +340,62 @@ class _LoginScreenState extends State<LoginScreen> {
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
-        builder: (_) => RootShell(
-          showPairPrompt: showPairPrompt,
-        ),
+        builder: (_) => RootShell(showPairPrompt: showPairPrompt),
       ),
     );
   }
 
   @override
   void dispose() {
+    _nameCtrl.dispose();
     _emailCtrl.dispose();
     _passCtrl.dispose();
-    _userCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.xl,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // One subtle arrival for the whole auth column (one
-                // shot, zero stagger, transform+opacity only).
-                EntranceItem(
-                  index: 0,
-                  child: Image.asset(
-                    'assets/brand/jc_logo.png',
-                    height: 70,
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.md),
-                Text(
-                  'j-CLOUD',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.headlineLarge?.copyWith(
-                        letterSpacing: 2.0,
-                        fontWeight: FontWeight.bold,
-                      ),
-                ),
-                const SizedBox(height: AppSpacing.xs),
-                Text(
-                  _isRegistering
-                      ? 'Create your cloud account'
-                      : 'Sign in to access your personal cloud',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-                const SizedBox(height: AppSpacing.xxl),
-                if (_errorMessage != null) ...[
-                  Container(
-                    padding: const EdgeInsets.all(
-                      AppSpacing.md,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.red.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(
-                        AppRadius.md,
-                      ),
-                      border: Border.all(
-                        color: Colors.red.shade400,
-                      ),
-                    ),
-                    child: Text(
-                      _errorMessage!,
-                      style: TextStyle(
-                        color: Colors.red.shade300,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                ],
-                if (_isRegistering) ...[
-                  TextField(
-                    controller: _userCtrl,
-                    style: const TextStyle(
-                      color: Colors.white,
-                    ),
-                    decoration: const InputDecoration(
-                      labelText: 'Username',
-                      prefixIcon: Icon(
-                        LucideIcons.user,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                ],
-                TextField(
-                  controller: _emailCtrl,
-                  keyboardType: TextInputType.emailAddress,
-                  style: const TextStyle(
-                    color: Colors.white,
-                  ),
-                  decoration: const InputDecoration(
-                    labelText: 'Email Address',
-                    prefixIcon: Icon(
-                      LucideIcons.mail,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.md),
-                TextField(
-                  controller: _passCtrl,
-                  obscureText: true,
-                  style: const TextStyle(
-                    color: Colors.white,
-                  ),
-                  decoration: const InputDecoration(
-                    labelText: 'Password',
-                    prefixIcon: Icon(
-                      LucideIcons.lock,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.xl),
-                // Press compress in the app motion language; the raw
-                // Listener wrapper never competes with the button for
-                // taps and leaves the disabled state alone.
-                PressableScale(
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.accent,
-                      foregroundColor: AppColors.onAccent,
-                    ),
-                    onPressed: _isLoading ? null : _submit,
-                    child: _isLoading
-                        ? const SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Color.fromARGB(255, 0, 0, 0),
-                            ),
-                          )
-                        : Text(
-                            _isRegistering ? 'CREATE ACCOUNT' : 'SIGN IN',
-                          ),
-                  ),
-                ),
-                // F7: sign in or create an account with Google.
-                const SizedBox(height: AppSpacing.md),
-                PressableScale(
-                  child: OutlinedButton.icon(
-                    onPressed: _isLoading ? null : _continueWithGoogle,
-                    icon: const BrandIcon(brand: AppBrand.google),
-                    label: const Text(
-                      'CONTINUE WITH GOOGLE',
-                      style: TextStyle(color: AppColors.textPrimary),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      side: const BorderSide(color: AppColors.accent),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.lg),
-                PressableScale(
-                  child: TextButton(
-                    onPressed: _isLoading
-                        ? null
-                        : () {
-                            setState(() {
-                              _isRegistering = !_isRegistering;
-                              _errorMessage = null;
-                            });
-                          },
-                    child: Text(
-                      _isRegistering
-                          ? 'Already have an account? Sign In'
-                          : 'Don\'t have an account? Register',
-                      style: const TextStyle(
-                        color: AppColors.accent,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+    switch (_mode) {
+      case _AuthMode.signIn:
+        return SignInScreen(
+          emailController: _emailCtrl,
+          passwordController: _passCtrl,
+          rememberMe: _rememberMe,
+          onRememberMeChanged: (value) =>
+              setState(() => _rememberMe = value),
+          isLoading: _isLoading,
+          errorMessage: _errorMessage,
+          onSubmit: _submit,
+          onGoogle: _continueWithGoogle,
+          onApple: _showAppleUnavailable,
+          onForgotPassword: () => _showMode(_AuthMode.forgotPassword),
+          onSignUp: () => _showMode(_AuthMode.register),
+          onDownloadServer: _downloadWindowsServer,
+        );
+      case _AuthMode.register:
+        return CreateAccountScreen(
+          nameController: _nameCtrl,
+          emailController: _emailCtrl,
+          passwordController: _passCtrl,
+          isLoading: _isLoading,
+          errorMessage: _errorMessage,
+          onSubmit: _submit,
+          onGoogle: _continueWithGoogle,
+          onApple: _showAppleUnavailable,
+          onSignIn: () => _showMode(_AuthMode.signIn),
+        );
+      case _AuthMode.forgotPassword:
+        return ForgotPasswordScreen(
+          emailController: _emailCtrl,
+          isLoading: _isLoading,
+          errorMessage: _errorMessage,
+          resetMessage: _resetMessage,
+          resetVisible: _resetVisible,
+          onSendCode: _sendResetCode,
+          onSignIn: () => _showMode(_AuthMode.signIn),
+          onGoogle: _continueWithGoogle,
+        );
+    }
   }
 }
 

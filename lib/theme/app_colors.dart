@@ -85,6 +85,28 @@ class AppColors {
   static const Color divider = Color(0xFF222530);
 
   // ---------------------------------------------------------------
+  // AUTH
+  // ---------------------------------------------------------------
+  //
+  // The auth screens use one decorative gradient and one orb, and these
+  // are their only colours. All three are derived from the accent hue
+  // (0xFFFFD60A) at low luminance, so the olive backdrop belongs to the
+  // same family as the yellow affordances instead of introducing a
+  // second brand colour.
+
+  /// Top stop of the auth backdrop: the accent hue, darkened to a deep
+  /// olive that still reads as "not black".
+  static const Color authBackdropTop = Color(0xFF1B1C10);
+
+  /// Bottom stop of the auth backdrop: the app background, so the
+  /// gradient blends into the rest of the app at the fold.
+  static const Color authBackdropBottom = background;
+
+  /// Outer rim of the luminous orb: the darkest olive in the palette,
+  /// used where the orb's radial gradient meets the panel.
+  static const Color authOrbRim = Color(0xFF4A4610);
+
+  // ---------------------------------------------------------------
   // DERIVED
   // ---------------------------------------------------------------
 

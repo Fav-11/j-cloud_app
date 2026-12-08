@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 /// Provider artwork supplied by the project owner. Never tint these logos.
-enum AppBrand { google, googleDrive, oneDrive }
+enum AppBrand { google, googleDrive, oneDrive, apple }
 
 class BrandIcon extends StatelessWidget {
   const BrandIcon({
@@ -23,6 +23,16 @@ class BrandIcon extends StatelessWidget {
         height: size,
         fit: BoxFit.contain,
         semanticsLabel: 'OneDrive',
+      );
+    }
+
+    if (brand == AppBrand.apple) {
+      return SvgPicture.asset(
+        'assets/brands/apple.svg',
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        semanticsLabel: 'Apple',
       );
     }
 

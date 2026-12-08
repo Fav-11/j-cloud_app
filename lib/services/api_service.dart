@@ -106,6 +106,27 @@ class FileOpResult {
   });
 }
 
+/// Result of a password-reset request.
+///
+/// Same reason as UploadResult: the auth screens want a typed answer,
+/// and when the online backend grows a reset endpoint only
+/// ApiService.requestPasswordResetResult changes — the screens stay put.
+class PasswordResetResult {
+  final bool success;
+
+  /// A message safe to show the user.
+  final String message;
+
+  /// Why the request failed, when it did.
+  final FailureKind? failureKind;
+
+  const PasswordResetResult({
+    required this.success,
+    required this.message,
+    this.failureKind,
+  });
+}
+
 /// Result of an upload.
 ///
 /// Same shape as FileOpResult; kept as its own type so upload call sites
@@ -2807,6 +2828,23 @@ class ApiService {
         'password': password,
       },
       registering: false,
+    );
+  }
+
+  /// Requests a password-reset code for [email].
+  ///
+  /// The online backend has no reset endpoint, no reset table and no
+  /// delivery channel yet, so this answers honestly today: a typed
+  /// failure that says the feature is not wired. It deliberately does
+  /// NOT pretend an email was sent. When the backend gains the
+  /// endpoint, only this method changes: same signature, same type.
+  static Future<PasswordResetResult> requestPasswordResetResult(
+    String email,
+  ) async {
+    return const PasswordResetResult(
+      success: false,
+      failureKind: FailureKind.unavailable,
+      message: "Password reset isn't available yet.",
     );
   }
 
