@@ -8,9 +8,10 @@
 // physics, physically incapable of repeated bouncing).
 //
 // The widget is render-transparent: the Icon inside inherits its
-// colour from the surrounding BottomNavigationBar's selected/unselected
-// icon color exactly as before, and nothing animates when a tab is
-// merely visited once and the state does not flip to THIS tab.
+// colour and size from the surrounding IconTheme, so the root shell's
+// capsule bar (or any other bar) owns the colours and this widget
+// owns only the motion. Nothing animates when a tab is merely
+// visited once and the state does not flip to THIS tab.
 
 import 'package:flutter/material.dart';
 

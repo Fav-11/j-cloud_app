@@ -12,6 +12,16 @@ class AppSpacing {
   static const double xxxl = 32.0;
 }
 
+/// Total height of the floating bottom navigation capsule.
+/// Used as extra bottom padding on scrollable content so the last
+/// item is not obscured by the capsule when scrolled to the end.
+/// Derived from: SafeArea bottom (12) + Container padding 8*2 (16) +
+/// button height (54) + border 1*2 (2) ≈ 84dp.
+class AppTokens {
+  AppTokens._();
+  static const double floatingCapsuleHeight = 84.0;
+}
+
 // Corner-radius scale. Unchanged.
 class AppRadius {
   static const double sm = 8.0;
@@ -63,6 +73,32 @@ class AppGlow {
         blurRadius: 16,
         spreadRadius: 2,
       ),
+    ]);
+  }
+
+  /// [base] with every layer's alpha multiplied by [t] (0..1).
+  ///
+  /// Use this instead of wrapping a shadowed box in an Opacity /
+  /// FadeTransition: Impeller (the Android renderer) refuses inherited
+  /// opacity on shadow-drawing entities, and each animated frame logs
+  /// "SetInheritedOpacity should never be called". A fading shadow must
+  /// therefore fade its own alpha. Geometry is copied verbatim, so the
+  /// glow looks identical - only its strength animates.
+  ///
+  /// Written after the two animated shadows in the app (the nav halo in
+  /// root_shell.dart and the FloatingSnackbar box) were caught emitting
+  /// that error on a Redmi device.
+  static List<BoxShadow> scaled(List<BoxShadow> base, double t) {
+    if (t == 1.0) return base;
+    return List.unmodifiable([
+      for (final BoxShadow shadow in base)
+        BoxShadow(
+          color: shadow.color.withValues(alpha: shadow.color.a * t),
+          blurRadius: shadow.blurRadius,
+          spreadRadius: shadow.spreadRadius,
+          offset: shadow.offset,
+          blurStyle: shadow.blurStyle,
+        ),
     ]);
   }
 }
