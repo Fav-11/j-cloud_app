@@ -29,12 +29,14 @@ class AppSnackBar {
     ScaffoldMessengerState messenger,
     String message, {
     Duration? duration,
+    SnackBarAction? action,
   }) {
     messenger.showSnackBar(
       SnackBar(
         content: Text(message),
         backgroundColor: AppColors.surfaceLight,
         duration: duration ?? const Duration(seconds: 4),
+        action: action,
       ),
     );
   }
@@ -72,6 +74,7 @@ class AppSnackBar {
     ScaffoldMessengerState messenger,
     String message, {
     Duration? duration,
+    SnackBarAction? action,
   }) {
     messenger.showSnackBar(
       SnackBar(
@@ -88,6 +91,7 @@ class AppSnackBar {
         ),
         backgroundColor: const Color.fromARGB(255, 133, 6, 6),
         duration: duration ?? const Duration(seconds: 5),
+        action: action,
       ),
     );
   }
