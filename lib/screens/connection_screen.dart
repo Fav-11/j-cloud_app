@@ -388,7 +388,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                             // at the owner's direction; "Try Again" still
                             // re-runs the decision chain.
                             _ConnectionMark(busy: view.busy),
-                            const SizedBox(height: 17),
+                            // Kicker removed (2026-12-09): the mark sits closer to
+                            // the headline on the spacing scale.
+                            const SizedBox(height: AppSpacing.md),
                             Text(
                               view.headline,
                               textAlign: TextAlign.center,
