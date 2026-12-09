@@ -5955,6 +5955,298 @@ class ApiService {
     return cancelled;
   }
 
+  /// Files at or above this size use the resumable session flow
+  /// (RELAY_UPLOAD_RESUME_REPORT.md, U1-plain). A relay session that
+  /// closes mid-body then resumes silently from the laptop's durable
+  /// offset instead of restarting from zero. Smaller uploads keep the
+  /// one-shot multipart request, which is already cheap and atomic.
+  static const int _resumableUploadThresholdBytes = 8 * 1024 * 1024;
+
+  static const String _uploadTokenHeader = 'x-jcloud-upload-token';
+
+  /// Resumable upload through /api/v1/files/upload/session.
+  ///
+  /// Session first (filename + size), then raw-body PUTs carrying the
+  /// token. After a drop the laptop is asked how many bytes it durably
+  /// holds and the upload continues from that offset — the phone never
+  /// picks the offset itself, because bytes in flight when the relay
+  /// closed the session were never written.
+  static Future<UploadResult> _uploadFileResumable({
+    required File file,
+    String? destinationDirectory,
+    void Function(double)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    const UploadResult cancelledResult = UploadResult(
+      success: false,
+      statusCode: null,
+      message: 'Upload cancelled.',
+    );
+    const UploadResult expiredResult = UploadResult(
+      success: false,
+      statusCode: 401,
+      message: 'Your session has expired. Please log in again.',
+    );
+    const UploadResult unreachableResult = UploadResult(
+      success: false,
+      statusCode: null,
+      message: 'Could not reach your laptop. Please try again.',
+    );
+    const String invalidSessionCode = 'upload_session_invalid';
+
+    final int totalBytes = await file.length();
+    final String filename = file.path.split(RegExp(r'[\\/]')).last;
+
+    // Each attempt gets a fresh relay session window, so a huge file may
+    // need several. Base 5, one more per 512 MB, capped at 20.
+    var maxAttempts = 5 + totalBytes ~/ (512 * 1024 * 1024);
+    if (maxAttempts > 20) maxAttempts = 20;
+
+    final client = http.Client();
+    String? token;
+    var offset = 0;
+    var zeroRestarts = 0;
+
+    Uri sessionUri() => Uri.parse('$_baseUrl/api/v1/files/upload/session');
+
+    UploadResult failureFrom(http.Response response) => UploadResult(
+          success: false,
+          statusCode: response.statusCode,
+          message: _safeDetail(response.body, fallback: 'Upload failed'),
+        );
+
+    Map<String, dynamic> jsonMap(String body) {
+      try {
+        final decoded = jsonDecode(body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      } catch (_) {
+        // Not JSON: an empty map lets the caller fall back to headers.
+      }
+      return const {};
+    }
+
+    try {
+      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (isCancelled != null && isCancelled()) {
+          return cancelledResult;
+        }
+
+        if (attempt > 1) {
+          // The proxy that served the previous attempt may be closed
+          // (relay session drop); re-resolve so the retry uses the
+          // CURRENT base URL — the proxy port can change.
+          try {
+            await resolveActiveUrl();
+          } catch (_) {
+            // Keep the current _baseUrl; the attempt cap bounds us.
+          }
+        }
+
+        final String? activeToken = token;
+
+        if (activeToken == null || activeToken.isEmpty) {
+          // ---------------------------------------------- open a session
+          http.Response created;
+          try {
+            created = await client
+                .post(
+                  sessionUri(),
+                  headers: _authHeaders(),
+                  body: jsonEncode({
+                    'filename': filename,
+                    'destination_directory': destinationDirectory,
+                    'size': totalBytes,
+                  }),
+                )
+                .timeout(const Duration(seconds: 30));
+          } catch (e) {
+            if (attempt < maxAttempts) {
+              await Future.delayed(Duration(milliseconds: 300 * attempt));
+              continue;
+            }
+            return unreachableResult;
+          }
+
+          if (created.statusCode == 401) {
+            final renewed = await _handleUnauthorized();
+            if (!renewed) return expiredResult;
+            continue;
+          }
+
+          if (created.statusCode != 200) {
+            return failureFrom(created);
+          }
+
+          final map = jsonMap(created.body);
+          final String createdToken =
+              (map['token'] as String?) ??
+                  created.headers[_uploadTokenHeader] ??
+                  '';
+          if (createdToken.isEmpty) {
+            return failureFrom(created);
+          }
+          token = createdToken;
+          final createdOffset = map['offset'];
+          offset = createdOffset is int ? createdOffset : 0;
+        } else {
+          // ------------------------------------------ probe the offset
+          // Only the laptop's answer is trusted after a drop: the bytes
+          // it durably holds may be fewer than we sent.
+          http.Response probe;
+          try {
+            probe = await client
+                .get(
+                  sessionUri(),
+                  headers: {
+                    ..._authHeaders(),
+                    _uploadTokenHeader: activeToken,
+                  },
+                )
+                .timeout(const Duration(seconds: 30));
+          } catch (e) {
+            if (attempt < maxAttempts) {
+              await Future.delayed(Duration(milliseconds: 300 * attempt));
+              continue;
+            }
+            return unreachableResult;
+          }
+
+          if (probe.statusCode == 401) {
+            final renewed = await _handleUnauthorized();
+            if (!renewed) return expiredResult;
+            continue;
+          }
+
+          if (probe.statusCode == 403 &&
+              _errorCode(probe) == invalidSessionCode) {
+            // Session unknown/expired (e.g. the laptop restarted): start
+            // over once. Uploads cost nothing until they commit.
+            if (zeroRestarts >= 1) return failureFrom(probe);
+            zeroRestarts++;
+            token = null;
+            offset = 0;
+            continue;
+          }
+
+          if (probe.statusCode != 200) {
+            return failureFrom(probe);
+          }
+
+          final map = jsonMap(probe.body);
+          final probedOffset = map['offset'];
+          offset = probedOffset is int ? probedOffset : 0;
+          token = (probe.headers[_uploadTokenHeader] ??
+                  map['token'] as String?) ??
+              token;
+        }
+
+        // ---------------------------------------------- send the rest
+        final putToken = token ?? '';
+        if (putToken.isEmpty) return unreachableResult;
+
+        final request = http.StreamedRequest('PUT', sessionUri());
+        request.headers.addAll(_authHeaders());
+        request.headers['Content-Type'] = 'application/octet-stream';
+        request.headers[_uploadTokenHeader] = putToken;
+        request.contentLength = totalBytes - offset;
+
+        final pump = _pumpUploadBody(
+          request: request,
+          body: file.openRead(offset),
+          totalBytes: totalBytes,
+          initialSent: offset,
+          onProgress: onProgress,
+          isCancelled: isCancelled,
+        );
+
+        http.StreamedResponse streamed;
+        try {
+          streamed = await client.send(request);
+        } catch (e) {
+          final stoppedEarly = await pump.catchError((Object _) => true);
+          if (stoppedEarly || (isCancelled != null && isCancelled())) {
+            return cancelledResult;
+          }
+          // Relay session closed mid-body: the token still names the
+          // temp file, so the next attempt probes and continues.
+          if (kDebugMode) {
+            print('ApiService: resumable upload interrupted at byte '
+                '$offset -> $e');
+          }
+          if (attempt < maxAttempts) {
+            await Future.delayed(Duration(milliseconds: 300 * attempt));
+            continue;
+          }
+          return unreachableResult;
+        }
+
+        final stoppedEarly = await pump.catchError((Object _) => true);
+        if (stoppedEarly || (isCancelled != null && isCancelled())) {
+          return cancelledResult;
+        }
+
+        final response = await http.Response.fromStream(streamed);
+
+        if (response.statusCode == 401) {
+          final renewed = await _handleUnauthorized();
+          if (!renewed) return expiredResult;
+          continue;
+        }
+
+        if (response.statusCode == 200) {
+          final map = jsonMap(response.body);
+
+          if (map['status'] == 'success') {
+            onProgress?.call(1.0);
+            final String? notice = _uploadNotice(response.body);
+            return UploadResult(
+              success: true,
+              statusCode: 200,
+              message: notice ?? 'File uploaded successfully.',
+              notice: notice,
+            );
+          }
+
+          // Clean EOF but short of the declared size: the laptop keeps
+          // the temp, so continue from the offset it reports.
+          final responseOffset = map['offset'];
+          offset = responseOffset is int ? responseOffset : offset;
+          token = (response.headers[_uploadTokenHeader] ??
+                  map['token'] as String?) ??
+              token;
+          if (attempt < maxAttempts) {
+            await Future.delayed(Duration(milliseconds: 300 * attempt));
+            continue;
+          }
+          return unreachableResult;
+        }
+
+        if (response.statusCode == 403 &&
+            _errorCode(response) == invalidSessionCode) {
+          if (zeroRestarts >= 1) return failureFrom(response);
+          zeroRestarts++;
+          token = null;
+          offset = 0;
+          continue;
+        }
+
+        return failureFrom(response);
+      }
+
+      return unreachableResult;
+    } catch (e) {
+      if (isCancelled != null && isCancelled()) {
+        return cancelledResult;
+      }
+      if (kDebugMode) {
+        print('ApiService: resumable upload error -> $e');
+      }
+      return unreachableResult;
+    } finally {
+      client.close();
+    }
+  }
+
   /// Typed upload. Same request as uploadFile(); adds status + reason,
   /// plus live progress and cancellation.
   static Future<UploadResult> uploadFileTyped({
@@ -5968,6 +6260,25 @@ class ApiService {
       statusCode: null,
       message: 'Upload cancelled.',
     );
+
+    // Large uploads go through the resumable session flow (U1-plain):
+    // a relay session close mid-body then resumes silently from the
+    // laptop's durable offset instead of restarting from zero.
+    int fileSize;
+    try {
+      fileSize = await file.length();
+    } catch (_) {
+      fileSize = 0;
+    }
+
+    if (fileSize >= _resumableUploadThresholdBytes) {
+      return _uploadFileResumable(
+        file: file,
+        destinationDirectory: destinationDirectory,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+      );
+    }
 
     final client = http.Client();
 
