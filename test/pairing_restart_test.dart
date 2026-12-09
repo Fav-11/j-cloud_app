@@ -337,7 +337,7 @@ void main() {
     await pumpConnectionScreen(tester);
 
     // "Laptop unreachable" is its own state - never "pair your laptop".
-    expect(find.text('Could not connect to your laptop'), findsOneWidget);
+    expect(find.text('Your laptop server is offline'), findsOneWidget);
     expect(find.text('Pair your laptop'), findsNothing);
     expect(find.text('Pair now'), findsNothing);
 
