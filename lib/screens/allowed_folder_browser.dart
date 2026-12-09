@@ -193,7 +193,12 @@ class AllowedFolderBrowserState extends State<AllowedFolderBrowser> {
               color: AppColors.accent,
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(AppSpacing.xl),
+                padding: EdgeInsets.fromLTRB(
+                  AppSpacing.xl,
+                  AppSpacing.xl,
+                  AppSpacing.xl,
+                  AppSpacing.xl + AppTokens.floatingCapsuleHeight,
+                ),
                 children: [
                   const Text(
                     'Choose an allowed folder to view its files.',

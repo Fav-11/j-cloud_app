@@ -3,6 +3,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../widgets/brand_icon.dart';
 import '../models/app_file.dart';
 import '../services/api_service.dart';
+import '../services/download_location_service.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import 'package:path_provider/path_provider.dart';
@@ -20,6 +21,7 @@ void showFileDetailsSheet(
   BuildContext context,
   AppFile file, {
   VoidCallback? onChanged,
+  VoidCallback? onOpenFolder,
 }) {
   final messenger = ScaffoldMessenger.of(context);
   final navigator = Navigator.of(context);
@@ -66,7 +68,9 @@ void showFileDetailsSheet(
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            '${file.typeLabel} • ${file.sizeLabel}',
+                            file.isFolder
+                                ? 'Folder'
+                                : '${file.typeLabel} • ${file.sizeLabel}',
                             style: const TextStyle(
                               color: AppColors.textTertiary,
                               fontSize: 12,
@@ -80,70 +84,117 @@ void showFileDetailsSheet(
               ),
               const SizedBox(height: AppSpacing.xl),
               const Divider(color: AppColors.divider),
-              EntranceItem(
-                index: 1,
-                child: PressableScale(
-                  child: ListTile(
-                    leading: const Icon(
-                      LucideIcons.eye,
-                      color: AppColors.textPrimary,
+              // Folders get Open Folder as their primary action; files keep
+              // Preview. Both still share Rename and Delete below.
+              if (file.isFolder)
+                EntranceItem(
+                  index: 1,
+                  child: PressableScale(
+                    child: ListTile(
+                      leading: const Icon(
+                        LucideIcons.folderOpen,
+                        color: AppColors.textPrimary,
+                      ),
+                      title: const Text(
+                        'Open Folder',
+                        style: TextStyle(color: AppColors.textPrimary),
+                      ),
+                      onTap: () {
+                        Navigator.pop(context);
+                        onOpenFolder?.call();
+                      },
                     ),
-                    title: const Text(
-                      'Preview',
-                      style: TextStyle(color: AppColors.textPrimary),
+                  ),
+                )
+              else
+                EntranceItem(
+                  index: 1,
+                  child: PressableScale(
+                    child: ListTile(
+                      leading: const Icon(
+                        LucideIcons.eye,
+                        color: AppColors.textPrimary,
+                      ),
+                      title: const Text(
+                        'Preview',
+                        style: TextStyle(color: AppColors.textPrimary),
+                      ),
+                      onTap: () {
+                        Navigator.pop(context);
+                        navigator.push(
+                          MaterialPageRoute(
+                            builder: (_) => FileViewerScreen(file: file),
+                          ),
+                        );
+                      },
                     ),
-                    onTap: () {
-                      Navigator.pop(context);
-                      navigator.push(
-                        MaterialPageRoute(
-                          builder: (_) => FileViewerScreen(file: file),
-                        ),
-                      );
-                    },
                   ),
                 ),
-              ),
-              EntranceItem(
-                index: 2,
-                child: PressableScale(
-                  child: ListTile(
-                    leading: const Icon(
-                      LucideIcons.download,
-                      color: AppColors.textPrimary,
+              // Downloads need a valid Android destination before they are
+              // queued. Share and Save as stay independent of that.
+              if (!file.isFolder)
+                EntranceItem(
+                  index: 2,
+                  child: PressableScale(
+                    child: ListTile(
+                      leading: const Icon(
+                        LucideIcons.download,
+                        color: AppColors.textPrimary,
+                      ),
+                      title: const Text(
+                        'Download File',
+                        style: TextStyle(color: AppColors.textPrimary),
+                      ),
+                      onTap: () async {
+                        final locationState =
+                            await DownloadLocationService.state();
+
+                        if (!context.mounted) return;
+
+                        if (locationState != DownloadLocationState.usable) {
+                          Navigator.pop(context);
+
+                          final message = DownloadLocationService.messageFor(
+                            locationState,
+                          );
+
+                          if (locationState == DownloadLocationState.none) {
+                            AppSnackBar.show(messenger, message);
+                          } else {
+                            AppSnackBar.error(messenger, message);
+                          }
+
+                          return;
+                        }
+
+                        Navigator.pop(context);
+
+                        try {
+                          final directory =
+                              await getApplicationDocumentsDirectory();
+
+                          final savePath = '${directory.path}/${file.name}';
+
+                          // Queue the download instead of blocking here.
+                          // It now appears in the Transfers screen with
+                          // live progress and a cancel action.
+                          TransferManager.instance.enqueueDownload(
+                            filePath: file.path,
+                            fileName: file.name,
+                            savePath: savePath,
+                          );
+
+                          AppSnackBar.show(
+                            messenger,
+                            'Downloading ${file.name}…',
+                          );
+                        } catch (e) {
+                          AppSnackBar.error(messenger, 'Download error: $e');
+                        }
+                      },
                     ),
-                    title: const Text(
-                      'Download File',
-                      style: TextStyle(color: AppColors.textPrimary),
-                    ),
-                    onTap: () async {
-                      Navigator.pop(context);
-
-                      try {
-                        final directory =
-                            await getApplicationDocumentsDirectory();
-
-                        final savePath = '${directory.path}/${file.name}';
-
-                        // Queue the download instead of blocking here.
-                        // It now appears in the Transfers screen with
-                        // live progress and a cancel action.
-                        TransferManager.instance.enqueueDownload(
-                          filePath: file.path,
-                          fileName: file.name,
-                          savePath: savePath,
-                        );
-
-                        AppSnackBar.show(
-                          messenger,
-                          'Downloading ${file.name}…',
-                        );
-                      } catch (e) {
-                        AppSnackBar.error(messenger, 'Download error: $e');
-                      }
-                    },
                   ),
                 ),
-              ),
               // F10: send the file from the laptop straight to OneDrive.
               // The phone-storage download above is unchanged.
               if (!file.isFolder)
@@ -274,8 +325,10 @@ void showFileDetailsSheet(
                   child: ListTile(
                     leading: const Icon(LucideIcons.trash2,
                         color: AppColors.danger),
-                    title: const Text('Delete File',
-                        style: TextStyle(color: AppColors.danger)),
+                    title: Text(
+                      file.isFolder ? 'Delete Folder' : 'Delete File',
+                      style: const TextStyle(color: AppColors.danger),
+                    ),
                     onTap: () {
                       Navigator.pop(context);
                       _confirmDelete(context, file, onChanged);
@@ -372,7 +425,11 @@ void _confirmDelete(
       title: const Text('Delete this item?',
           style: TextStyle(color: AppColors.textPrimary)),
       content: Text(
-        '"${file.name}" will be permanently deleted from your laptop. This cannot be undone.',
+        file.isFolder
+            ? '"${file.name}" and everything inside it will be permanently '
+                'deleted from your laptop. This cannot be undone.'
+            : '"${file.name}" will be permanently deleted from your laptop. '
+                'This cannot be undone.',
         style: const TextStyle(color: AppColors.textSecondary),
       ),
       actions: [

@@ -7,9 +7,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 import '../models/app_file.dart';
 import '../models/api_result.dart';
 import '../services/api_service.dart';
+import '../services/download_location_service.dart';
 import '../services/file_clipboard.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
@@ -196,6 +198,139 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       AppSnackBar.show(
           ScaffoldMessenger.of(context), 'Cut ${files.length} item(s)');
     }
+  }
+
+  /// Downloads every selected file, one at a time.
+  ///
+  /// The batch shares the single-download destination rules: a usable
+  /// download folder must be chosen first, and each file lands in app
+  /// storage before being copied to that folder. Folders in the
+  /// selection are skipped because they have no bytes to fetch. One
+  /// failure never stops the rest; the final message reports what
+  /// happened.
+  Future<void> _downloadSelected() async {
+    if (_selectedPaths.isEmpty) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+
+    final locationState = await DownloadLocationService.state();
+
+    if (locationState != DownloadLocationState.usable) {
+      final message = DownloadLocationService.messageFor(locationState);
+      if (!mounted) return;
+      if (locationState == DownloadLocationState.none) {
+        AppSnackBar.show(messenger, message);
+      } else {
+        AppSnackBar.error(messenger, message);
+      }
+      return;
+    }
+
+    final selected =
+        _loaded.where((f) => _selectedPaths.contains(f.path)).toList();
+
+    // Folders have no bytes to fetch; the batch is files only.
+    final files = selected.where((f) => !f.isFolder).toList();
+    final skippedFolders = selected.length - files.length;
+
+    if (files.isEmpty) {
+      AppSnackBar.show(messenger, 'Select at least one file to download.');
+      return;
+    }
+
+    _clearSelection();
+
+    late final List<BulkDownloadItem> items;
+
+    try {
+      items = await _buildBulkDownloadItems(files);
+    } catch (e) {
+      if (!mounted) return;
+      AppSnackBar.error(messenger, 'Download error: $e');
+      return;
+    }
+
+    await _runBulkDownload(
+      messenger,
+      items,
+      skippedFolders: skippedFolders,
+    );
+  }
+
+  /// Runs one bulk batch and reports it.
+  ///
+  /// Shared by the initial action and by "Retry failed", so a retry uses
+  /// exactly the same sequential path, destination and summary text.
+  Future<void> _runBulkDownload(
+    ScaffoldMessengerState messenger,
+    List<BulkDownloadItem> items, {
+    int skippedFolders = 0,
+  }) async {
+    AppSnackBar.show(
+      messenger,
+      'Downloading ${items.length} file${items.length == 1 ? '' : 's'}…',
+    );
+
+    final summary =
+        await TransferManager.instance.downloadBulkSequentially(items);
+
+    if (!mounted) return;
+
+    // The progress card is the live feedback; the summary replaces the
+    // starting message instead of queueing behind it.
+    messenger.hideCurrentSnackBar();
+
+    final message = skippedFolders > 0
+        ? '${summary.message} $skippedFolders folder(s) skipped.'
+        : summary.message;
+
+    if (summary.failedItems.isNotEmpty) {
+      AppSnackBar.error(
+        messenger,
+        message,
+        // Long enough to reach the action after reading the summary.
+        duration: const Duration(seconds: 8),
+        action: SnackBarAction(
+          label: 'Retry failed',
+          textColor: Colors.white,
+          onPressed: () {
+            if (!mounted) return;
+            unawaited(_retryFailed(messenger, summary.failedItems));
+          },
+        ),
+      );
+    } else {
+      AppSnackBar.show(messenger, message);
+    }
+  }
+
+  /// Re-runs only the files that failed, through the same batch path.
+  Future<void> _retryFailed(
+    ScaffoldMessengerState messenger,
+    List<BulkDownloadItem> items,
+  ) async {
+    messenger.hideCurrentSnackBar();
+    await _runBulkDownload(messenger, items);
+  }
+
+  Future<List<BulkDownloadItem>> _buildBulkDownloadItems(
+    List<AppFile> files,
+  ) async {
+    final directory = await getApplicationDocumentsDirectory();
+
+    final paths = buildBulkDownloadPaths(
+      directory.path,
+      files.map((f) => f.name),
+    );
+
+    return [
+      for (var i = 0; i < files.length; i++)
+        BulkDownloadItem(
+          filePath: files[i].path,
+          fileName: files[i].name,
+          savePath: paths[i],
+        ),
+    ];
   }
 
   Future<void> _paste() async {
@@ -1117,18 +1252,29 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         ApiService.isPlanLimitResponse(status, failure.message);
   }
 
-  /// Shared open behaviour: folder navigates, file opens details.
+  /// Shared open behaviour: both files and folders open the details
+  /// sheet. A folder's primary action is Open Folder, so navigation is
+  /// explicit while the same Rename/Delete actions remain available.
   void _openItem(AppFile item) {
     if (item.isFolder) {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) {
-            return FileBrowserScreen(
-              directoryPath: item.path,
-              displayName: item.name,
-            );
-          },
-        ),
+      showFileDetailsSheet(
+        context,
+        item,
+        onChanged: _loadFiles,
+        onOpenFolder: () {
+          if (!mounted) return;
+
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) {
+                return FileBrowserScreen(
+                  directoryPath: item.path,
+                  displayName: item.name,
+                );
+              },
+            ),
+          );
+        },
       );
     } else {
       showFileDetailsSheet(
@@ -1214,6 +1360,11 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
           onPressed: _selectAll,
         ),
         IconButton(
+          tooltip: 'Download selected',
+          icon: const Icon(LucideIcons.download, color: AppColors.accent),
+          onPressed: _selectedPaths.isEmpty ? null : _downloadSelected,
+        ),
+        IconButton(
           tooltip: 'Copy',
           icon: const Icon(LucideIcons.copy, color: AppColors.accent),
           onPressed: _selectedPaths.isEmpty ? null : _copySelected,
@@ -1254,14 +1405,14 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                       alignment: Alignment.center,
                       children: [
                         const CircularProgressIndicator(
-                          color: Colors.white,
+                          color: Colors.black,
                           strokeWidth: 2.5,
                         ),
                         Text(
                           '$activeCount',
                           style: const TextStyle(
                             fontSize: 11,
-                            color: Colors.white,
+                            color: Colors.black,
                             fontWeight: FontWeight.bold,
                           ),
                         ),

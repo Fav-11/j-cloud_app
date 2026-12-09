@@ -29,10 +29,12 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
     });
   }
 
-  void _showAddFolderDialog() async {
-    final aliasController = TextEditingController();
-    final pathController = TextEditingController();
-
+  /// Opens the Add Allowed Folder dialog.
+  ///
+  /// The dialog owns its text controllers and disposes them from its own
+  /// [State.dispose]. This screen supplies the initial path and performs
+  /// the request once the dialog has returned the user's input.
+  Future<void> _showAddFolderDialog() async {
     // Fetch the Windows home directory from the laptop server so the
     // path field starts from a real, dynamically-obtained base.
     String homeDir = r'C:\Users\'; // fallback hint
@@ -46,109 +48,41 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
       // Keep the fallback hint if the server is unreachable.
     }
 
-    pathController.text = homeDir;
+    // The await above can outlive this screen.
+    if (!mounted) return;
 
     // Captured before the dialog opens, so it is never read off a
     // context that has been disposed across the await below (D40).
     final messenger = ScaffoldMessenger.of(context);
 
-    showDialog(
+    final request = await showDialog<_AddFolderRequest>(
       context: context,
-      builder: (dialogContext) {
-        return PopScope(
-          canPop: true,
-          onPopInvokedWithResult: (didPop, result) {
-            if (didPop) {
-              aliasController.dispose();
-              pathController.dispose();
-            }
-          },
-          child: AlertDialog(
-          backgroundColor: AppColors.surface,
-          title: const Text(
-            'Add Allowed Folder',
-            style: TextStyle(
-              color: AppColors.textPrimary,
-            ),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: aliasController,
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Folder name',
-                  hintText: 'e.g. Pictures',
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              TextField(
-                controller: pathController,
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
-                ),
-                decoration: InputDecoration(
-                  labelText: 'Laptop folder path',
-                  hintText: homeDir.isEmpty
-                      ? r'C:\Users\FAV-11\Pictures'
-                      : '${homeDir}Documents',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-              },
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.accent,
-                foregroundColor: AppColors.onAccent,
-              ),
-              onPressed: () async {
-                final alias = aliasController.text.trim();
-                final path = pathController.text.trim();
-
-                if (alias.isEmpty || path.isEmpty) {
-                  return;
-                }
-
-                Navigator.pop(dialogContext);
-
-                final success = await ApiService.allowFolder(
-                  folderAlias: alias,
-                  absolutePath: path,
-                );
-
-                if (!mounted) return;
-
-                if (success) {
-                  _loadFolders();
-
-                  AppSnackBar.success(
-                    messenger,
-                    'Folder added successfully',
-                  );
-                } else {
-                  AppSnackBar.error(
-                    messenger,
-                    'Could not add folder. Check the path.',
-                  );
-                }
-              },
-              child: const Text('Add'),
-            ),
-          ],
-        ),
-      );
-      },
+      builder: (dialogContext) => _AddFolderDialog(initialPath: homeDir),
     );
+
+    // Cancelled: Cancel button, back gesture, or a barrier tap.
+    if (request == null || !mounted) return;
+
+    final success = await ApiService.allowFolder(
+      folderAlias: request.alias,
+      absolutePath: request.path,
+    );
+
+    if (!mounted) return;
+
+    if (success) {
+      _loadFolders();
+
+      AppSnackBar.success(
+        messenger,
+        'Folder added successfully',
+      );
+    } else {
+      AppSnackBar.error(
+        messenger,
+        'Could not add folder. Check the path.',
+      );
+    }
   }
 
   /// Shown when the laptop refused or could not be reached.
@@ -165,9 +99,7 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              failure.isAuthProblem
-                  ? LucideIcons.lock
-                  : LucideIcons.cloudOff,
+              failure.isAuthProblem ? LucideIcons.lock : LucideIcons.cloudOff,
               color: AppColors.textTertiary,
               size: 40,
             ),
@@ -268,7 +200,7 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
 
   Widget _buildFolderTile(Map<String, dynamic> folder) {
     return ListTile(
-      contentPadding: EdgeInsets.zero,
+      contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
       leading: const Icon(
         LucideIcons.folderKey,
         color: AppColors.accent,
@@ -371,6 +303,138 @@ class _AllowedFoldersScreenState extends State<AllowedFoldersScreen> {
           );
         },
       ),
+    );
+  }
+}
+
+/// What the Add Allowed Folder dialog returns once the user confirms.
+class _AddFolderRequest {
+  const _AddFolderRequest({required this.alias, required this.path});
+
+  final String alias;
+  final String path;
+}
+
+/// The Add Allowed Folder dialog.
+///
+/// It owns its [TextEditingController]s and disposes them in [dispose],
+/// which runs when the route is unmounted: after the closing animation,
+/// and after the TextFields that listen to those controllers are gone.
+///
+/// This used to be a `PopScope` in a builder, disposing both controllers
+/// from `onPopInvokedWithResult`. That callback fires as soon as the route
+/// is popped, while the dialog is still mounted and still rebuilding for
+/// its exit transition, so the fields were rebuilt against a disposed
+/// controller ("A TextEditingController was used after being disposed",
+/// thrown from `_AnimatedState.didUpdateWidget`). The failure hit while
+/// the route's subtree was mid-update, leaving an
+/// `AnimatedDefaultTextStyle` both dirty and detached, which surfaced as
+/// the framework.dart:6281 `_dependents.isEmpty` assertion in
+/// `InheritedElement.debugDeactivated` right after tapping Add.
+class _AddFolderDialog extends StatefulWidget {
+  const _AddFolderDialog({required this.initialPath});
+
+  /// Pre-filled value for the path field, including a trailing separator.
+  final String initialPath;
+
+  @override
+  State<_AddFolderDialog> createState() => _AddFolderDialogState();
+}
+
+class _AddFolderDialogState extends State<_AddFolderDialog> {
+  late final TextEditingController _aliasController;
+  late final TextEditingController _pathController;
+
+  /// Set once a request has been returned, so a double tap on Add cannot
+  /// pop the route twice.
+  bool _submitted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _aliasController = TextEditingController();
+    _pathController = TextEditingController(text: widget.initialPath);
+  }
+
+  @override
+  void dispose() {
+    _aliasController.dispose();
+    _pathController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (_submitted) return;
+
+    final alias = _aliasController.text.trim();
+    final path = _pathController.text.trim();
+
+    if (alias.isEmpty || path.isEmpty) {
+      return;
+    }
+
+    _submitted = true;
+
+    Navigator.pop(
+      context,
+      _AddFolderRequest(alias: alias, path: path),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      title: const Text(
+        'Add Allowed Folder',
+        style: TextStyle(
+          color: AppColors.textPrimary,
+        ),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _aliasController,
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+            ),
+            decoration: const InputDecoration(
+              labelText: 'Folder name',
+              hintText: 'e.g. Pictures',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextField(
+            controller: _pathController,
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+            ),
+            decoration: InputDecoration(
+              labelText: 'Laptop folder path',
+              hintText: widget.initialPath.isEmpty
+                  ? r'C:\Users\username\Pictures'
+                  : '${widget.initialPath}Documents',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            Navigator.pop(context);
+          },
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.accent,
+            foregroundColor: AppColors.onAccent,
+          ),
+          onPressed: _submit,
+          child: const Text('Add'),
+        ),
+      ],
     );
   }
 }

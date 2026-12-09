@@ -25,6 +25,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 
@@ -208,6 +209,24 @@ class GoogleDriveService implements CloudFolderSource {
     }
   }
 
+  /// Decode a JWT payload (base64url) without verification.
+  /// Returns the parsed claims map, or null on failure.
+  static Map<String, dynamic>? _decodeJwtPayload(String token) {
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return null;
+      final payload = parts[1];
+      final normalized = base64Url.normalize(payload);
+      final bytes = base64Url.decode(normalized);
+      final json = utf8.decode(bytes);
+      final data = jsonDecode(json);
+      if (data is Map<String, dynamic>) return data;
+    } catch (_) {
+      // ignore
+    }
+    return null;
+  }
+
   /// F10 Phase 3. Asks Google to remove J-Cloud's access to the account,
   /// which also signs out on this phone. Returns false when Google could
   /// not be reached; the phone is then signed out locally anyway.
@@ -246,10 +265,28 @@ class GoogleDriveService implements CloudFolderSource {
       final account = await GoogleSignIn.instance.authenticate();
       _account = account;
 
+      final authCompletedAt = DateTime.now().millisecondsSinceEpoch;
+
       final idToken = account.authentication.idToken;
       if (idToken == null || idToken.isEmpty) {
         throw const GoogleDriveException(
           'Google did not confirm your account. Try again.',
+        );
+      }
+
+      // Diagnostic: log authentication completion and token iat age (debug only)
+      if (kDebugMode) {
+        final claims = _decodeJwtPayload(idToken);
+        int? iatAgeSeconds;
+        if (claims != null && claims['iat'] is int) {
+          final iat = claims['iat'] as int;
+          final deviceNowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          iatAgeSeconds = deviceNowSec - iat;
+        }
+        AppLog.d(
+          'GoogleDrive',
+          'google_auth_completed auth_completed_at_ms=$authCompletedAt '
+              'iat_age_seconds=${iatAgeSeconds ?? 'unavailable'}',
         );
       }
 
@@ -468,7 +505,8 @@ class GoogleDriveService implements CloudFolderSource {
       };
       if (pageToken != null) params['pageToken'] = pageToken;
 
-      final res = await _send('GET', Uri.https(_host, '/drive/v3/files', params));
+      final res =
+          await _send('GET', Uri.https(_host, '/drive/v3/files', params));
       if (res.statusCode != 200) throw _failure(res, 'open that folder');
 
       final data = _decode(res.body);

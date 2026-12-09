@@ -18,6 +18,7 @@ import '../widgets/server_status_badge.dart';
 import '../widgets/storage_card.dart';
 import 'file_browser_screen.dart';
 import 'file_details_sheet.dart';
+import 'pairing_screen.dart';
 
 class HomeTab extends StatefulWidget {
   const HomeTab({super.key});
@@ -484,11 +485,11 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
           color: AppColors.accent,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(
+            padding: EdgeInsets.fromLTRB(
               AppSpacing.xl,
               AppSpacing.md,
               AppSpacing.xl,
-              AppSpacing.xxl,
+              AppSpacing.xxl + AppTokens.floatingCapsuleHeight,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1053,22 +1054,31 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                             child: FileListItem(
                               file: file,
                               onTap: () {
-                                if (file.isFolder) {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) => FileBrowserScreen(
-                                        directoryPath: file.path,
-                                        displayName: file.name,
-                                      ),
-                                    ),
-                                  );
-                                } else {
-                                  showFileDetailsSheet(
-                                    context,
-                                    file,
-                                    onChanged: _refreshData,
-                                  );
-                                }
+                                // Both files and folders use the shared
+                                // details/action sheet, matching the Files
+                                // tab. A folder's primary action is Open
+                                // Folder, so navigation stays explicit and
+                                // the same Rename/Delete actions remain
+                                // available.
+                                showFileDetailsSheet(
+                                  context,
+                                  file,
+                                  onChanged: _refreshData,
+                                  onOpenFolder: file.isFolder
+                                      ? () {
+                                          if (!mounted) return;
+
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (_) => FileBrowserScreen(
+                                                directoryPath: file.path,
+                                                displayName: file.name,
+                                              ),
+                                            ),
+                                          );
+                                        }
+                                      : null,
+                                );
                               },
                             ),
                           ),
@@ -1180,7 +1190,20 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
 
       for (final item in folders) {
         final alias = (item['alias'] ?? '').toString();
-        if (alias.toLowerCase() == category.toLowerCase()) {
+        final itemPath = (item['path'] ?? '').toString();
+
+        // The folder alias is free-form text the user typed when
+        // adding the folder (e.g. "root" or "picture"), so it cannot be
+        // relied on to match the Quick Access category labels
+        // ("Documents", "Pictures", "Videos"). Fall back to the terminal
+        // segment of the canonical absolute path, which is the real
+        // folder name on disk and matches the same value the Files tab
+        // resolves through is_path_allowed().
+        final segments = itemPath.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty);
+        final folderName = segments.isEmpty ? '' : segments.last;
+
+        if (alias.toLowerCase() == category.toLowerCase() ||
+            folderName.toLowerCase() == category.toLowerCase()) {
           folder = item;
           break;
         }
@@ -1358,6 +1381,27 @@ class _ConnectionMethodTile extends StatelessWidget {
                       );
                       return;
                     }
+                  }
+                  // Package D app defect 2: the connect rows could
+                  // only run a health check, so on a phone that has
+                  // never paired they led nowhere - the attempt was
+                  // guaranteed to fail and left no way to reach
+                  // pairing. With no laptop credential, open pairing
+                  // instead of running an attempt that cannot succeed.
+                  // A signed-out account cannot pair (the laptop and
+                  // the online backend both refuse), so an offline
+                  // account keeps the old path and its own message.
+                  if (!ApiService.hasLaptopToken && ApiService.hasOnlineToken) {
+                    if (!context.mounted) return;
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const PairDeviceScreen(
+                          reason: 'This phone has not paired with a laptop '
+                              'yet. Pair it to connect to your files.',
+                        ),
+                      ),
+                    );
+                    return;
                   }
                   await ApiService.selectConnectionMethod(method);
                 },
