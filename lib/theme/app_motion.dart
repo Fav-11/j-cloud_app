@@ -10,9 +10,12 @@
 //  * Flutter-native only. No animation package: every controller here
 //    costs one timeline entry and a small State object, not a
 //    dependency.
-//  * Short and purposeful. Nothing here runs longer than ~420 ms, and
-//    nothing decorative loops forever; loading spinners already delay
-//    themselves via `DelayedSpinner`.
+//  * Short and purposeful. No transition here runs longer than ~420 ms,
+//    and nothing decorative loops forever. The ONE exception is the
+//    connection screen's loading loop (`breathe*` tokens below): it
+//    exists only while that screen is in its checking state and is
+//    stopped the moment the check resolves. Loading spinners already
+//    delay themselves via `DelayedSpinner`.
 //  * Transform/opacity only. Every widget built on these tokens MUST
 //    animate a transform or an opacity - never a layout, a shadow or a
 //    blur - so the rasteriser stays cheap on low-end GPUs.
@@ -101,6 +104,31 @@ class AppMotion {
   }
 
   // ---------------------------------------------------------------
+  // LOADING LOOP
+  // ---------------------------------------------------------------
+
+  /// One breath. The controller runs 0 -> 1 over this duration and then
+  /// reverses, so a full inhale + exhale lasts two periods. Slow enough
+  /// to read as breathing rather than pulsing.
+  ///
+  /// This is the only looping animation in the app; the connection
+  /// screen runs it only while a check is in flight (see the header).
+  static const Duration breathePeriod = Duration(milliseconds: 1100);
+
+  /// Peak scale deviation from 1.0. On the 64 dp logo that is ~2 dp of
+  /// travel: visible as a breath, never as a bounce.
+  static const double breatheAmplitude = 0.035;
+
+  /// Grace period before the first breath, matching the delay the stock
+  /// spinner used. A check that resolves inside 250 ms therefore never
+  /// starts a ticker at all.
+  static const Duration breatheDelay = Duration(milliseconds: 250);
+
+  /// The inhale/exhale shape: a pure sine ease-in-out, so the loop turns
+  /// around with zero velocity and never visibly snaps at the ends.
+  static const Curve breatheCurve = _EaseInOutSine();
+
+  // ---------------------------------------------------------------
   // REDUCED MOTION
   // ---------------------------------------------------------------
 
@@ -112,4 +140,14 @@ class AppMotion {
   static bool disabledIn(BuildContext context) {
     return MediaQuery.maybeDisableAnimationsOf(context) ?? false;
   }
+}
+
+/// Sine ease-in-out: velocity is zero at both ends and maximal in the
+/// middle. `Curves.easeInOut` is a cubic whose start is slightly harder
+/// than a breath wants.
+class _EaseInOutSine extends Curve {
+  const _EaseInOutSine();
+
+  @override
+  double transformInternal(double t) => 0.5 - 0.5 * math.cos(math.pi * t);
 }
