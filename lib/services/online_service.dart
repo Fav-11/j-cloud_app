@@ -12,6 +12,20 @@ import '../models/api_result.dart';
 import '../models/push_notification_policy.dart';
 import '../utils/app_log.dart';
 
+class DeviceRevokeBatchResult {
+  final List<String> revoked;
+  final List<String> alreadyRevoked;
+
+  const DeviceRevokeBatchResult({
+    required this.revoked,
+    required this.alreadyRevoked,
+  });
+
+  /// Every device the call covered: the ones revoked now plus the ones
+  /// that were already revoked.
+  int get total => revoked.length + alreadyRevoked.length;
+}
+
 /// Result of initializing a Paystack transaction.
 ///
 /// The Online Backend decides the price; the client only sends the
@@ -158,8 +172,8 @@ class PaymentVerifyResult {
       authenticated: true,
       plan: '',
       subscriptionStatus: '',
-      message: message ??
-          'A payment reference is required to confirm your payment.',
+      message:
+          message ?? 'A payment reference is required to confirm your payment.',
     );
   }
 }
@@ -181,42 +195,50 @@ class OnlineService {
   static String get _onlineBaseUrl => ApiService.onlineBaseUrl;
 
   // Narrow B1 surface: existing JWT refresh, fresh phone proof on each attempt.
-  static Future<Map<String, dynamic>?> pushB1(String operation,
-      Map<String, dynamic> fields, {int? expectedOwner}) async {
+  static Future<Map<String, dynamic>?> pushB1(
+      String operation, Map<String, dynamic> fields,
+      {int? expectedOwner}) async {
     const allowed = {'enroll', 'confirm', 'disable', 'test', 'status'};
     if (!allowed.contains(operation)) return null;
     final base = _onlineBaseUrl.replaceFirst(RegExp(r'/+$'), '');
     final uri = Uri.tryParse(base);
-    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment) {
       return null;
     }
     try {
       final response = await _sendWithRefresh((token) async {
         if (_onlineBaseUrl.replaceFirst(RegExp(r'/+$'), '') != base ||
             (expectedOwner != null &&
-             PushNotificationPolicy.tokenOwner(token) != expectedOwner)) {
+                PushNotificationPolicy.tokenOwner(token) != expectedOwner)) {
           return http.Response('{}', 409);
         }
         final refresh = await _getRefreshToken();
         if (refresh == null) return http.Response('{}', 409);
         final client = http.Client();
         try {
-          final request = http.Request('POST', Uri.parse(
-              '$base/api/v1/notifications/b1/$operation'))
+          final request = http.Request(
+              'POST', Uri.parse('$base/api/v1/notifications/b1/$operation'))
             ..followRedirects = false
             ..headers.addAll(_headers(token))
             ..body = jsonEncode({...fields, 'refresh_token': refresh});
           final stream = await client.send(request).timeout(_typedTimeout);
           return await http.Response.fromStream(stream).timeout(_typedTimeout);
-        } finally { client.close(); }
+        } finally {
+          client.close();
+        }
       });
       if (response == null || response.statusCode != 200) return null;
       final value = jsonDecode(response.body);
       return value is Map<String, dynamic> ? value : null;
-    } catch (_) { return null; }
+    } catch (_) {
+      return null;
+    }
   }
-
 
   static const String _tokenKey = 'online_auth_token';
 
@@ -383,13 +405,15 @@ class OnlineService {
 
     if (token != null && token.isNotEmpty) {
       try {
-        final res = await _pooled.post(
-          Uri.parse('$_onlineBaseUrl/api/v1/auth/logout'),
-          headers: _headers(token),
-          body: jsonEncode({
-            'refresh_token': refreshToken,
-          }),
-        ).timeout(_typedTimeout);
+        final res = await _pooled
+            .post(
+              Uri.parse('$_onlineBaseUrl/api/v1/auth/logout'),
+              headers: _headers(token),
+              body: jsonEncode({
+                'refresh_token': refreshToken,
+              }),
+            )
+            .timeout(_typedTimeout);
 
         serverRevoked = res.statusCode == 200;
 
@@ -420,10 +444,12 @@ class OnlineService {
 
     if (token != null && token.isNotEmpty) {
       try {
-        final res = await _pooled.post(
-          Uri.parse('$_onlineBaseUrl/api/v1/auth/logout-all'),
-          headers: _headers(token),
-        ).timeout(_typedTimeout);
+        final res = await _pooled
+            .post(
+              Uri.parse('$_onlineBaseUrl/api/v1/auth/logout-all'),
+              headers: _headers(token),
+            )
+            .timeout(_typedTimeout);
 
         serverRevoked = res.statusCode == 200;
 
@@ -514,10 +540,12 @@ class OnlineService {
         return null;
       }
 
-      var res = await _pooled.get(
-        Uri.parse('$_onlineBaseUrl/api/v1/auth/me'),
-        headers: _headers(token),
-      ).timeout(_typedTimeout);
+      var res = await _pooled
+          .get(
+            Uri.parse('$_onlineBaseUrl/api/v1/auth/me'),
+            headers: _headers(token),
+          )
+          .timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -540,10 +568,12 @@ class OnlineService {
           print('OnlineService: Retrying profile request...');
         }
 
-        res = await _pooled.get(
-          Uri.parse('$_onlineBaseUrl/api/v1/auth/me'),
-          headers: _headers(token),
-        ).timeout(_typedTimeout);
+        res = await _pooled
+            .get(
+              Uri.parse('$_onlineBaseUrl/api/v1/auth/me'),
+              headers: _headers(token),
+            )
+            .timeout(_typedTimeout);
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
@@ -575,10 +605,12 @@ class OnlineService {
         return [];
       }
 
-      var res = await _pooled.get(
-        Uri.parse('$_onlineBaseUrl/api/v1/devices'),
-        headers: _headers(token),
-      ).timeout(_typedTimeout);
+      var res = await _pooled
+          .get(
+            Uri.parse('$_onlineBaseUrl/api/v1/devices'),
+            headers: _headers(token),
+          )
+          .timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -601,10 +633,12 @@ class OnlineService {
           print('OnlineService: Retrying devices request...');
         }
 
-        res = await _pooled.get(
-          Uri.parse('$_onlineBaseUrl/api/v1/devices'),
-          headers: _headers(token),
-        ).timeout(_typedTimeout);
+        res = await _pooled
+            .get(
+              Uri.parse('$_onlineBaseUrl/api/v1/devices'),
+              headers: _headers(token),
+            )
+            .timeout(_typedTimeout);
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
@@ -645,10 +679,12 @@ class OnlineService {
         return false;
       }
 
-      var res = await _pooled.delete(
-        Uri.parse('$_onlineBaseUrl/api/v1/devices/$deviceId'),
-        headers: _headers(token),
-      ).timeout(_typedTimeout);
+      var res = await _pooled
+          .delete(
+            Uri.parse('$_onlineBaseUrl/api/v1/devices/$deviceId'),
+            headers: _headers(token),
+          )
+          .timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -671,10 +707,12 @@ class OnlineService {
           print('OnlineService: Retrying revoke request...');
         }
 
-        res = await _pooled.delete(
-          Uri.parse('$_onlineBaseUrl/api/v1/devices/$deviceId'),
-          headers: _headers(token),
-        ).timeout(_typedTimeout);
+        res = await _pooled
+            .delete(
+              Uri.parse('$_onlineBaseUrl/api/v1/devices/$deviceId'),
+              headers: _headers(token),
+            )
+            .timeout(_typedTimeout);
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
@@ -829,7 +867,7 @@ class OnlineService {
     } else if (status >= 500) {
       message = _safeDetail(
         res.body,
-        fallback: 'My Cloud online is having trouble. Try again shortly.',
+        fallback: 'j-Cloud online is having trouble. Try again shortly.',
       );
     } else {
       message = _safeDetail(res.body, fallback: fallback);
@@ -899,7 +937,7 @@ class OnlineService {
       return ApiResult<List<dynamic>>.failure(
         _onlineFailure(
           res,
-          fallback: 'Could not load your laptops. Please try again.',
+          fallback: 'Could not load your devices. Please try again.',
         ),
       );
     } catch (e) {
@@ -924,14 +962,16 @@ class OnlineService {
       }
       if (res.statusCode != 200) {
         return ApiResult<Map<String, dynamic>>.failure(
-          _onlineFailure(res, fallback: 'Could not check the online notification sender.'),
+          _onlineFailure(res,
+              fallback: 'Could not check the online notification sender.'),
         );
       }
       final data = jsonDecode(res.body);
       if (data is! Map<String, dynamic>) {
         return ApiResult<Map<String, dynamic>>.error(
           FailureKind.malformedResponse,
-          defaultMessageFor(FailureKind.malformedResponse, scope: ApiScope.online),
+          defaultMessageFor(FailureKind.malformedResponse,
+              scope: ApiScope.online),
           scope: ApiScope.online,
         );
       }
@@ -993,7 +1033,7 @@ class OnlineService {
     if (deviceId.isEmpty) {
       return ApiResult<bool>.error(
         FailureKind.unknown,
-        'This laptop could not be identified.',
+        'This device could not be identified.',
         scope: ApiScope.online,
       );
     }
@@ -1017,7 +1057,7 @@ class OnlineService {
       if (res.statusCode == 404) {
         return ApiResult<bool>.error(
           FailureKind.notFound,
-          'That laptop is no longer on your account.',
+          'That device is no longer on your account.',
           scope: ApiScope.online,
           statusCode: 404,
         );
@@ -1026,13 +1066,134 @@ class OnlineService {
       return ApiResult<bool>.failure(
         _onlineFailure(
           res,
-          fallback: 'Could not revoke the laptop. Please try again.',
+          fallback: 'Could not revoke the device. Please try again.',
         ),
       );
     } catch (e) {
       AppLog.w('OnlineService', 'Revoke request error: $e');
       return ApiResult<bool>.failure(_errorFailure(e));
     }
+  }
+
+  /// What a batch revocation actually did.
+  ///
+  /// The backend answers the whole call atomically: every named device,
+  /// its refresh tokens and its relay sessions are revoked in ONE
+  /// transaction, or none are. A device that was already revoked is a
+  /// no-op rather than an error and is reported separately, so
+  /// "already done" can be told apart from "revoked now".
+  ///
+  /// A failed call returns NO result object at all: the UI must read
+  /// the ApiResult failure and refresh the list, never assume a partial
+  /// revocation.
+  static const int _revokeBatchMaxDevices = 100;
+
+  /// Typed batch revoke of several of the CALLER'S OWN devices
+  /// (`POST /api/v1/devices/revoke-batch`).
+  ///
+  /// Safety rules, mirroring the single-device path:
+  ///  - blank ids are dropped and duplicates collapsed, so the request
+  ///    body can never carry an empty device id;
+  ///  - the selection is capped at the backend's own cap (100), so a
+  ///    huge selection is refused HERE instead of being answered with
+  ///    a validation error the UI would have to translate;
+  ///  - the 200 body must contain the documented `revoked` /
+  ///    `already_revoked` string lists; anything else is a malformed
+  ///    response, never a silent success;
+  ///  - 404 means the backend found a device that is not the caller's
+  ///    and refused the WHOLE call, so nothing was revoked.
+  static Future<ApiResult<DeviceRevokeBatchResult>>
+  revokeDevicesBatchResult(List<String> deviceIds) async {
+    final ids = <String>{};
+    for (final id in deviceIds) {
+      final trimmed = id.trim();
+      if (trimmed.isNotEmpty) ids.add(trimmed);
+    }
+
+    if (ids.isEmpty) {
+      return ApiResult<DeviceRevokeBatchResult>.error(
+        FailureKind.unknown,
+        'No devices were selected.',
+        scope: ApiScope.online,
+      );
+    }
+
+    if (ids.length > _revokeBatchMaxDevices) {
+      return ApiResult<DeviceRevokeBatchResult>.error(
+        FailureKind.unknown,
+        'Too many devices at once. Revoke them in smaller groups.',
+        scope: ApiScope.online,
+      );
+    }
+
+    try {
+      final res = await _sendWithRefresh(
+        (token) => _pooled.post(
+          Uri.parse('$_onlineBaseUrl/api/v1/devices/revoke-batch'),
+          headers: _headers(token),
+          body: jsonEncode({'device_ids': ids.toList()}),
+        ),
+      );
+
+      if (res == null) return _signedOut<DeviceRevokeBatchResult>();
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+
+        if (data is Map) {
+          final revoked = _stringList(data['revoked']);
+          final alreadyRevoked = _stringList(data['already_revoked']);
+
+          if (revoked != null && alreadyRevoked != null) {
+            return ApiResult<DeviceRevokeBatchResult>.success(
+              DeviceRevokeBatchResult(
+                revoked: revoked,
+                alreadyRevoked: alreadyRevoked,
+              ),
+            );
+          }
+        }
+
+        AppLog.w('OnlineService', 'Batch revoke response incomplete');
+        return ApiResult<DeviceRevokeBatchResult>.error(
+          FailureKind.malformedResponse,
+          defaultMessageFor(
+            FailureKind.malformedResponse,
+            scope: ApiScope.online,
+          ),
+          scope: ApiScope.online,
+          statusCode: res.statusCode,
+        );
+      }
+
+      AppLog.w('OnlineService', 'Batch revoke failed: ${res.statusCode}');
+
+      if (res.statusCode == 404) {
+        return ApiResult<DeviceRevokeBatchResult>.error(
+          FailureKind.notFound,
+          'One of those devices is no longer on your account. '
+          'Nothing was revoked.',
+          scope: ApiScope.online,
+          statusCode: 404,
+        );
+      }
+
+      return ApiResult<DeviceRevokeBatchResult>.failure(
+        _onlineFailure(
+          res,
+          fallback: 'Could not revoke the selected devices. Please try again.',
+        ),
+      );
+    } catch (e) {
+      AppLog.w('OnlineService', 'Batch revoke error: $e');
+      return ApiResult<DeviceRevokeBatchResult>.failure(_errorFailure(e));
+    }
+  }
+
+  /// A list of strings, or null when the value is not that shape.
+  static List<String>? _stringList(Object? value) {
+    if (value is! List) return null;
+    return value.whereType<String>().toList();
   }
 
   /// Checks for account deletion or device revocation events.
@@ -1124,15 +1285,17 @@ class OnlineService {
         print('PAYMENT PLAN: $planName');
       }
 
-      var res = await _pooled.post(
-        Uri.parse(
-          '$_onlineBaseUrl/api/v1/subscriptions/initialize',
-        ),
-        headers: _headers(token),
-        body: jsonEncode({
-          'plan_name': planName,
-        }),
-      ).timeout(_typedTimeout);
+      var res = await _pooled
+          .post(
+            Uri.parse(
+              '$_onlineBaseUrl/api/v1/subscriptions/initialize',
+            ),
+            headers: _headers(token),
+            body: jsonEncode({
+              'plan_name': planName,
+            }),
+          )
+          .timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -1159,15 +1322,17 @@ class OnlineService {
           );
         }
 
-        res = await _pooled.post(
-          Uri.parse(
-            '$_onlineBaseUrl/api/v1/subscriptions/initialize',
-          ),
-          headers: _headers(token),
-          body: jsonEncode({
-            'plan_name': planName,
-          }),
-        ).timeout(_typedTimeout);
+        res = await _pooled
+            .post(
+              Uri.parse(
+                '$_onlineBaseUrl/api/v1/subscriptions/initialize',
+              ),
+              headers: _headers(token),
+              body: jsonEncode({
+                'plan_name': planName,
+              }),
+            )
+            .timeout(_typedTimeout);
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
@@ -1181,8 +1346,7 @@ class OnlineService {
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
 
-        final authorizationUrl =
-            data['authorization_url'] as String?;
+        final authorizationUrl = data['authorization_url'] as String?;
         final reference = data['reference'] as String?;
 
         if (authorizationUrl == null ||
@@ -1248,15 +1412,17 @@ class OnlineService {
         return PaymentVerifyResult.notAuthenticated();
       }
 
-      var res = await _pooled.post(
-        Uri.parse(
-          '$_onlineBaseUrl/api/v1/subscriptions/verify',
-        ),
-        headers: _headers(token),
-        body: jsonEncode({
-          'reference': trimmed,
-        }),
-      ).timeout(_typedTimeout);
+      var res = await _pooled
+          .post(
+            Uri.parse(
+              '$_onlineBaseUrl/api/v1/subscriptions/verify',
+            ),
+            headers: _headers(token),
+            body: jsonEncode({
+              'reference': trimmed,
+            }),
+          )
+          .timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
@@ -1283,15 +1449,17 @@ class OnlineService {
           );
         }
 
-        res = await _pooled.post(
-          Uri.parse(
-            '$_onlineBaseUrl/api/v1/subscriptions/verify',
-          ),
-          headers: _headers(token),
-          body: jsonEncode({
-            'reference': trimmed,
-          }),
-        ).timeout(_typedTimeout);
+        res = await _pooled
+            .post(
+              Uri.parse(
+                '$_onlineBaseUrl/api/v1/subscriptions/verify',
+              ),
+              headers: _headers(token),
+              body: jsonEncode({
+                'reference': trimmed,
+              }),
+            )
+            .timeout(_typedTimeout);
 
         // Check for revocation if retry still returns 401 or 403
         if (res.statusCode == 401 || res.statusCode == 403) {
@@ -1305,12 +1473,10 @@ class OnlineService {
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
 
-        if (data is Map<String, dynamic> &&
-            data['status'] == 'success') {
+        if (data is Map<String, dynamic> && data['status'] == 'success') {
           return PaymentVerifyResult.success(
             plan: (data['plan'] ?? '').toString(),
-            subscriptionStatus:
-                (data['subscription_status'] ?? '').toString(),
+            subscriptionStatus: (data['subscription_status'] ?? '').toString(),
           );
         }
 
@@ -1332,8 +1498,7 @@ class OnlineService {
         return PaymentVerifyResult.notAuthenticated(
           message: _safeDetail(
             res.body,
-            fallback:
-                'That payment does not belong to your account.',
+            fallback: 'That payment does not belong to your account.',
           ),
         );
       }
@@ -1341,8 +1506,7 @@ class OnlineService {
       if (res.statusCode == 400) {
         final detail = _safeDetail(
           res.body,
-          fallback:
-              'We could not confirm that payment. If you were '
+          fallback: 'We could not confirm that payment. If you were '
               'charged, it will appear shortly.',
         );
 
@@ -1461,8 +1625,7 @@ class OnlineService {
         if (data is Map<String, dynamic> && data['status'] == 'success') {
           return PaymentVerifyResult.reconciled(
             plan: (data['plan'] ?? '').toString(),
-            subscriptionStatus:
-                (data['subscription_status'] ?? '').toString(),
+            subscriptionStatus: (data['subscription_status'] ?? '').toString(),
             applied: data['applied'] == true,
           );
         }
@@ -1491,9 +1654,8 @@ class OnlineService {
         return PaymentVerifyResult.unreachable(
           message: _safeDetail(
             res.body,
-            fallback:
-                'Payment check is temporarily unavailable. '
-                    'Your payment is safe - try again in a moment.',
+            fallback: 'Payment check is temporarily unavailable. '
+                'Your payment is safe - try again in a moment.',
           ),
         );
       }
@@ -1522,14 +1684,17 @@ class OnlineService {
         return false;
       }
 
-      final res = await _pooled.delete(
-        Uri.parse('$_onlineBaseUrl/api/v1/account'),
-        headers: _headers(token),
-      ).timeout(_typedTimeout);
+      final res = await _pooled
+          .delete(
+            Uri.parse('$_onlineBaseUrl/api/v1/account'),
+            headers: _headers(token),
+          )
+          .timeout(_typedTimeout);
 
       if (res.statusCode == 401) {
         if (kDebugMode) {
-          print('OnlineService: delete account token expired. Trying refresh...');
+          print(
+              'OnlineService: delete account token expired. Trying refresh...');
         }
 
         final refreshed = await ApiService.refreshPhoneAccessToken();
@@ -1548,10 +1713,12 @@ class OnlineService {
           print('OnlineService: Retrying delete account request...');
         }
 
-        final res2 = await _pooled.delete(
-          Uri.parse('$_onlineBaseUrl/api/v1/account'),
-          headers: _headers(token),
-        ).timeout(_typedTimeout);
+        final res2 = await _pooled
+            .delete(
+              Uri.parse('$_onlineBaseUrl/api/v1/account'),
+              headers: _headers(token),
+            )
+            .timeout(_typedTimeout);
 
         if (res2.statusCode == 200) {
           await _clearDeletedAccountSession();

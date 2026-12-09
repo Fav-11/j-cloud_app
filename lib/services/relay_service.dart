@@ -536,9 +536,10 @@ class RelayService {
     }
   }
 
-  /// The phone is not a "device" in the online backend yet — relay
-  /// sessions validate both device ids, so register a stable phone
-  /// identity once per ACCOUNT and remember it.
+  /// The phone registers itself as a device of class `phone` with the
+  /// online backend (E-6 Option A), and relay sessions validate both
+  /// device ids, so register a stable phone identity once per ACCOUNT
+  /// and remember it.
   ///
   /// The identity is account-bound (see phone_device_identity.dart):
   /// account A's id is never returned for account B, and the unscoped
@@ -574,6 +575,14 @@ class RelayService {
       {
         'device_id': deviceId,
         'device_name': 'My Cloud phone',
+        // E-6 Option A: the class is declared here, never inferred. The
+        // backend's Basic one-laptop limit counts laptop rows only, so a
+        // phone row created under Premium or a trial can no longer take
+        // the account's own laptop slot when Premium ends. Migration 0016
+        // typed the pre-existing `phone-` rows once; every row registered
+        // from now on carries its type here. Omitting it would default the
+        // row to 'laptop' server-side and recreate the old lockout.
+        'device_type': 'phone',
       },
     );
 

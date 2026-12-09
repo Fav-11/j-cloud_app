@@ -67,7 +67,7 @@ class DeleteAccountDialog extends StatelessWidget {
               const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Text(
-                  'All registered laptops',
+                  'All registered devices',
                   style: const TextStyle(
                     color: AppColors.textSecondary,
                     fontSize: 13,

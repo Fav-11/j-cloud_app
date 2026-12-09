@@ -55,6 +55,11 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
   bool _trialEligible = ApiService.subscriptionTrialEligible;
   bool _isActivatingTrial = false;
 
+  // Rule B (server-enforced): FALSE when the backend says Premium
+  // requires Basic first. Fail-open before the first status read; the
+  // backend refuses the purchase either way.
+  bool _canBuyPremium = ApiService.subscriptionCanBuyPremium;
+
   // Shared with the Settings tile's proof of email ownership.
   bool _isVerifyingEmail = false;
 
@@ -301,6 +306,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
       _trialDaysRemaining = ApiService.subscriptionTrialDaysRemaining;
       _trialExpiresAt = ApiService.subscriptionTrialExpiresAt;
       _trialEligible = ApiService.subscriptionTrialEligible;
+      _canBuyPremium = ApiService.subscriptionCanBuyPremium;
       _isLoading = false;
     });
     AppLog.d('Subscription', '_loadData completed');
@@ -380,6 +386,29 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
           plan,
           afterVerification: afterVerification,
         );
+        return;
+      }
+
+      // Server-enforced Rule B: Premium is an upgrade. Refresh the
+      // status so the Premium card switches to its locked state,
+      // instead of leaving a button that cannot succeed.
+      if (failure?.code == 'basic_plan_required') {
+        AppSnackBar.error(
+          ScaffoldMessenger.of(context),
+          failure?.message ??
+              'Buy the Basic plan before upgrading to Premium.',
+        );
+
+        await ApiService.fetchSubscriptionStatus(forceRefresh: true);
+
+        if (!mounted) {
+          return;
+        }
+
+        setState(() {
+          _canBuyPremium = ApiService.subscriptionCanBuyPremium;
+        });
+
         return;
       }
 
@@ -970,10 +999,26 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
           ),
           if (!currentPlan) ...[
             const SizedBox(height: AppSpacing.md),
-            _buildBuyButton(
-              planId: 'premium',
-              label: 'Upgrade to Premium',
-            ),
+            if (_canBuyPremium)
+              _buildBuyButton(
+                planId: 'premium',
+                label: 'Upgrade to Premium',
+              )
+            else ...[
+              _buildActionButton(
+                text: 'Unlock Basic first',
+                onPressed: null,
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Premium is an upgrade. Buy Basic first, then upgrade '
+                'at any time.',
+                style: TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+            ],
           ],
         ],
       ),
@@ -1381,14 +1426,14 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
         const SizedBox(height: AppSpacing.md),
         if (_devicesLoadFailed)
           const Text(
-            'Could not load your laptops. Pull down to try again.',
+            'Could not load your devices. Pull down to try again.',
             style: TextStyle(
               color: AppColors.textSecondary,
             ),
           )
         else if (_devices.isEmpty)
           const Text(
-            'No laptops registered with your account yet.',
+            'No devices registered with your account yet.',
             style: TextStyle(
               color: AppColors.textSecondary,
             ),
@@ -1431,7 +1476,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            dev['device_name']?.toString() ?? 'Laptop',
+                            dev['device_name']?.toString() ?? 'Device',
                             style: const TextStyle(
                               color: AppColors.textPrimary,
                               fontWeight: FontWeight.bold,

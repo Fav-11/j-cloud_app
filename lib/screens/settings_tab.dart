@@ -6,6 +6,7 @@ import '../services/api_service.dart';
 import '../services/cloud/google_drive_service.dart';
 import '../services/download_location_service.dart';
 import '../services/online_service.dart';
+import '../services/transfer_history_store.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_snack_bar.dart';
@@ -18,6 +19,31 @@ import 'pairing_screen.dart';
 import 'connected_accounts_screen.dart';
 import 'notification_settings_screen.dart';
 import 'delete_account_dialog.dart';
+
+/// Deletes the online account and then clears only that account's local
+/// terminal-transfer history. The account id is captured first because a
+/// successful deletion clears the session that identifies the account.
+Future<bool> deleteAccountAndClearTransferHistory({
+  required Future<String?> Function() getAccountId,
+  required Future<bool> Function() deleteAccount,
+  Future<bool> Function(String accountId)? clearHistory,
+}) async {
+  final accountId = await getAccountId();
+  final deleted = await deleteAccount();
+
+  if (!deleted || accountId == null || accountId.isEmpty) return deleted;
+
+  try {
+    await (clearHistory ?? TransferHistoryStore.instance.clearForAccount)(
+      accountId,
+    );
+  } catch (_) {
+    // The account is already deleted. Local history cleanup is best-effort
+    // and must not turn that success into a reported deletion failure.
+  }
+
+  return true;
+}
 
 class SettingsTab extends StatefulWidget {
   const SettingsTab({super.key});
@@ -319,7 +345,10 @@ class _SettingsTabState extends State<SettingsTab> {
 
     setState(() => _isDeletingAccount = true);
 
-    final result = await OnlineService.deleteAccount();
+    final result = await deleteAccountAndClearTransferHistory(
+      getAccountId: ApiService.currentAccountId,
+      deleteAccount: OnlineService.deleteAccount,
+    );
 
     if (!mounted) {
       setState(() => _isDeletingAccount = false);
@@ -674,7 +703,12 @@ class _SettingsTabState extends State<SettingsTab> {
           // fast settings load never flickers.
           ? const Center(child: DelayedSpinner())
           : ListView(
-              padding: const EdgeInsets.all(AppSpacing.xl),
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.xl,
+                AppSpacing.xl,
+                AppSpacing.xl,
+                AppSpacing.xl + AppTokens.floatingCapsuleHeight,
+              ),
               children: [
                 // Reactivation prompt (only when the laptop was removed)
                 if (_reactivationRequired) _buildReactivationCard(),
@@ -939,7 +973,7 @@ class _SettingsTabState extends State<SettingsTab> {
                     style: TextStyle(color: AppColors.textPrimary),
                   ),
                   subtitle: const Text(
-                    'View and revoke laptops registered to your account',
+                    'View and revoke laptops and phones registered to your account',
                     style: TextStyle(
                       color: AppColors.textSecondary,
                       fontSize: 12,

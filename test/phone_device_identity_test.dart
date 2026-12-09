@@ -479,4 +479,23 @@ void main() {
     expect(await PhoneDeviceIdentity.read('1'), result.id);
     expect(prefs.getString(PhoneDeviceIdentity.legacyKey), isNull);
   });
+
+  test('phone registration declares its device type', () async {
+    // E-6 Option A: the backend's Basic limit counts laptop rows only,
+    // so the class is declared in the register POST, never inferred. A
+    // phone row registered without it would default to 'laptop' server
+    // side and take the account's own laptop slot when Premium ends.
+    await seedAccount('1');
+
+    final setup = await ensureId('online-1');
+
+    expect(setup.registrations, hasLength(1));
+    final body = setup.registrations.single;
+    expect(body['device_type'], 'phone');
+    expect(body['device_name'], 'My Cloud phone');
+    // The id declared in the body is the id the seam handed back, so
+    // the row the backend types is the row this phone keeps.
+    expect(body['device_id'], setup.id);
+    expect(setup.id, startsWith('phone-'));
+  });
 }

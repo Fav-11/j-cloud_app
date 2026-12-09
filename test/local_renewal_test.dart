@@ -1078,6 +1078,14 @@ void main() {
   // -----------------------------------------------------------------
 
   group('finishSecurePairing() persistence', () {
+    // finishSecurePairing() binds the pairing record to the signed-in
+    // account, so these tests need one. Before Recovery Step 5 this
+    // group did not need it and only set an online token.
+    setUp(() async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('last_signed_in_online_user_id', 'account-1');
+    });
+
     test('writes local token to secure storage, saves address, sets connection mode',
         () async {
       ApiService.setAuthStateForTesting(onlineToken: 'online-token');
