@@ -49,14 +49,29 @@ class _LoginScreenState extends State<LoginScreen> {
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
 
+  // The reset flow's own fields: they must not reuse _passCtrl, which
+  // holds the sign-in password and is still remembered for the email
+  // prefill the moment the user switches back.
+  final _resetCodeCtrl = TextEditingController();
+  final _resetNewPasswordCtrl = TextEditingController();
+
   _AuthMode _mode = _AuthMode.signIn;
 
   bool _isLoading = false;
   bool _rememberMe = false;
 
   String? _errorMessage;
-  String? _resetMessage;
-  bool _resetVisible = false;
+
+  /// Which step of the reset flow is on screen. Starts at email entry.
+  ResetStep _resetStep = ResetStep.email;
+
+  /// The neutral status line: the server's constant answer, or the
+  /// confirmation that the password changed.
+  String? _resetStatusMessage;
+
+  /// True once the new password was accepted. Shows the done panel
+  /// instead of the form so a consumed code cannot be replayed.
+  bool _resetComplete = false;
 
   @override
   void initState() {
@@ -94,8 +109,19 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _mode = mode;
       _errorMessage = null;
-      _resetVisible = false;
+      _resetResetFlow();
     });
+  }
+
+  /// Puts the reset flow back to its first step. Called when leaving
+  /// or re-entering the screen so a half-finished code exchange can
+  /// never be finished by someone else holding the phone.
+  void _resetResetFlow() {
+    _resetStep = ResetStep.email;
+    _resetStatusMessage = null;
+    _resetComplete = false;
+    _resetCodeCtrl.clear();
+    _resetNewPasswordCtrl.clear();
   }
 
   /// Opens the public installer page without creating or signing in to
@@ -209,7 +235,9 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!_looksLikeEmail(email)) {
       setState(() {
         _errorMessage = 'Enter a valid email address.';
-        _resetVisible = false;
+        _resetStatusMessage = null;
+        _resetComplete = false;
+        _resetStep = ResetStep.email;
       });
       return;
     }
@@ -217,20 +245,81 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
-      _resetVisible = false;
+      _resetStatusMessage = null;
+      _resetComplete = false;
     });
 
-    // The service layer owns the truth about this feature. Today it
-    // answers "not available"; when the backend grows a reset endpoint,
-    // only ApiService.requestPasswordResetResult changes.
+    // The service layer owns the truth about this feature. The backend
+    // answers one constant body whether or not an account owns the
+    // address, so success says only that the request was accepted.
     final result = await ApiService.requestPasswordResetResult(email);
 
     if (!mounted) return;
 
     setState(() {
       _isLoading = false;
-      _resetMessage = result.message;
-      _resetVisible = true;
+
+      if (result.success) {
+        _resetStep = ResetStep.code;
+        _resetStatusMessage = result.message;
+        _resetCodeCtrl.clear();
+        _resetNewPasswordCtrl.clear();
+      } else {
+        _resetStep = ResetStep.email;
+        _errorMessage = result.message;
+      }
+    });
+  }
+
+  /// Swaps the emailed code plus a new password for a working one, and
+  /// signs every existing session out.
+  Future<void> _confirmResetCode() async {
+    if (_isLoading) return;
+
+    final email = _emailCtrl.text.trim();
+    final code = _resetCodeCtrl.text.trim();
+    final password = _resetNewPasswordCtrl.text;
+
+    if (code.length != 5 || int.tryParse(code) == null) {
+      setState(() {
+        _errorMessage = 'Enter the 5-digit code from your email.';
+      });
+      return;
+    }
+
+    if (password.length < 8) {
+      setState(() {
+        _errorMessage = 'Use at least 8 characters.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    final result = await ApiService.confirmPasswordResetResult(
+      email: email,
+      code: code,
+      newPassword: password,
+    );
+
+    if (!mounted) return;
+
+    setState(() {
+      _isLoading = false;
+
+      if (result.success) {
+        _resetComplete = true;
+        _resetStatusMessage = result.message;
+        // The new password is now on the server; it must not linger in
+        // a controller on a device that is about to be handed back.
+        _resetNewPasswordCtrl.clear();
+        _resetCodeCtrl.clear();
+      } else {
+        _errorMessage = result.message;
+      }
     });
   }
 
@@ -350,6 +439,8 @@ class _LoginScreenState extends State<LoginScreen> {
     _nameCtrl.dispose();
     _emailCtrl.dispose();
     _passCtrl.dispose();
+    _resetCodeCtrl.dispose();
+    _resetNewPasswordCtrl.dispose();
     super.dispose();
   }
 
@@ -387,11 +478,16 @@ class _LoginScreenState extends State<LoginScreen> {
       case _AuthMode.forgotPassword:
         return ForgotPasswordScreen(
           emailController: _emailCtrl,
+          codeController: _resetCodeCtrl,
+          newPasswordController: _resetNewPasswordCtrl,
+          step: _resetStep,
           isLoading: _isLoading,
           errorMessage: _errorMessage,
-          resetMessage: _resetMessage,
-          resetVisible: _resetVisible,
+          statusMessage: _resetStatusMessage,
+          resetComplete: _resetComplete,
           onSendCode: _sendResetCode,
+          onConfirmCode: _confirmResetCode,
+          onUseDifferentEmail: () => setState(_resetResetFlow),
           onSignIn: () => _showMode(_AuthMode.signIn),
           onGoogle: _continueWithGoogle,
         );

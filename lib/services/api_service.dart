@@ -2833,19 +2833,114 @@ class ApiService {
 
   /// Requests a password-reset code for [email].
   ///
-  /// The online backend has no reset endpoint, no reset table and no
-  /// delivery channel yet, so this answers honestly today: a typed
-  /// failure that says the feature is not wired. It deliberately does
-  /// NOT pretend an email was sent. When the backend gains the
-  /// endpoint, only this method changes: same signature, same type.
+  /// The online backend answers one constant body whether or not an
+  /// account owns the address, so a success here says only that the
+  /// request was accepted - never that the email exists.
   static Future<PasswordResetResult> requestPasswordResetResult(
     String email,
   ) async {
-    return const PasswordResetResult(
-      success: false,
-      failureKind: FailureKind.unavailable,
-      message: "Password reset isn't available yet.",
+    return _passwordResetPost(
+      path: '/api/v1/auth/password-reset/request',
+      body: {
+        'email': email,
+      },
     );
+  }
+
+  /// Exchanges [code] for [newPassword].
+  ///
+  /// The backend applies registration's own 8-character floor and
+  /// nothing stronger, so this screen validates the same rule the
+  /// sign-up screen does rather than inventing a stricter one.
+  static Future<PasswordResetResult> confirmPasswordResetResult({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) async {
+    return _passwordResetPost(
+      path: '/api/v1/auth/password-reset/confirm',
+      body: {
+        'email': email,
+        'code': code,
+        'new_password': newPassword,
+      },
+    );
+  }
+
+  /// One POST shared by the two reset endpoints.
+  ///
+  /// Neither endpoint issues a token, so neither goes through
+  /// [_authRequest]: a reset call must never write a session. The
+  /// server's own `detail` / `message` string is shown when it sends
+  /// one, which is what makes "invalid or expired" recoverable
+  /// instead of a dead end, and every failure keeps its [FailureKind]
+  /// so the caller never has to look at a status code.
+  static Future<PasswordResetResult> _passwordResetPost({
+    required String path,
+    required Map<String, String> body,
+  }) async {
+    try {
+      final res = await _pooled
+          .post(
+            Uri.parse('$_onlineBaseUrl$path'),
+            headers: {
+              'Content-Type': 'application/json'},
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      Map<String, dynamic>? data;
+
+      try {
+        final decoded = jsonDecode(res.body);
+
+        if (decoded is Map) {
+          data = decoded.cast<String, dynamic>();
+        }
+      } catch (_) {
+        data = null;
+      }
+
+      final detail = data?['detail']?.toString();
+      final serverMessage = data?['message']?.toString();
+      final message = (detail != null && detail.isNotEmpty)
+          ? detail
+          : (serverMessage != null && serverMessage.isNotEmpty
+              ? serverMessage
+              : 'Something went wrong. Please try again.');
+
+      if (res.statusCode == 200 ||
+          res.statusCode == 201 ||
+          res.statusCode == 202) {
+        return PasswordResetResult(success: true, message: message);
+      }
+
+      // 429 carries no body worth parsing: the reset limiter fired.
+      if (res.statusCode == 429) {
+        return PasswordResetResult(
+          success: false,
+          failureKind: FailureKind.unavailable,
+          message: 'Too many attempts. Try again in a few minutes.',
+        );
+      }
+
+      return PasswordResetResult(
+        success: false,
+        failureKind: FailureKind.unknown,
+        message: message,
+      );
+    } catch (e) {
+      AppLog.w('ApiService', 'Password reset call failed ($path): $e');
+
+      return PasswordResetResult(
+        success: false,
+        failureKind: FailureKind.unreachable,
+        message: defaultMessageFor(
+          FailureKind.unreachable,
+          scope: ApiScope.online,
+        ),
+      );
+    }
   }
 
   static Future<ApiResult<Map<String, dynamic>>> registerResult(
@@ -5821,6 +5916,7 @@ class ApiService {
     required http.StreamedRequest request,
     required Stream<List<int>> body,
     required int totalBytes,
+    int initialSent = 0,
     void Function(double)? onProgress,
     bool Function()? isCancelled,
   }) async {
@@ -5846,7 +5942,7 @@ class ApiService {
         sent += chunk.length;
 
         if (onProgress != null && totalBytes > 0) {
-          onProgress(sent / totalBytes);
+          onProgress((initialSent + sent) / totalBytes);
         }
       }
     } finally {

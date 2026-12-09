@@ -173,6 +173,7 @@ class AuthTextField extends StatelessWidget {
     this.obscure = false,
     this.suffixIcon,
     this.keyboardType,
+    this.maxLength,
     this.textInputAction,
     this.onSubmitted,
     this.autofillHints,
@@ -186,6 +187,10 @@ class AuthTextField extends StatelessWidget {
   final bool obscure;
   final Widget? suffixIcon;
   final TextInputType? keyboardType;
+
+  /// Character cap, for fixed-length values such as the 5-digit reset
+  /// code. Unset means uncapped.
+  final int? maxLength;
   final TextInputAction? textInputAction;
   final ValueChanged<String>? onSubmitted;
   final List<String>? autofillHints;
@@ -198,6 +203,7 @@ class AuthTextField extends StatelessWidget {
       obscureText: obscure,
       enabled: enabled,
       keyboardType: keyboardType,
+      maxLength: maxLength,
       textInputAction: textInputAction,
       onSubmitted: onSubmitted,
       autofillHints: autofillHints,

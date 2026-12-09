@@ -1,10 +1,16 @@
 // lib/screens/auth/forgot_password_screen.dart
 //
-// Forgot password: email entry and a send-code action. The online
-// backend has no reset endpoint, table or delivery channel yet, so the
-// screen never claims a code was sent: after validation it shows an
-// honest inline panel and points at Google sign-in, which is wired.
-// All logic lives in LoginScreen; this file is presentation.
+// Forgot password, in two steps. Step one asks for the email and asks
+// the online backend for a code; step two exchanges that code plus a new
+// password. Both steps call ApiService; all logic lives in LoginScreen
+// and this file is presentation only.
+//
+// The backend answers one constant message whether or not an account
+// owns the address, so this screen never claims "no such account" and
+// never claims an email was delivered to a real mailbox. It says a code
+// was requested, which is the only thing the server actually knows.
+// Expiry (15 minutes) and the wrong-guess limit (5 tries per code) are
+// the server's, and are shown because they are what the user needs.
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -14,36 +20,67 @@ import '../../theme/app_tokens.dart';
 import '../../widgets/brand_icon.dart';
 import 'auth_scaffold.dart';
 
-class ForgotPasswordScreen extends StatelessWidget {
+/// Which step of the reset flow is on screen.
+enum ResetStep {
+  /// Email entry and the send-code action.
+  email,
+
+  /// The 5-digit code plus the new password.
+  code,
+}
+
+class ForgotPasswordScreen extends StatefulWidget {
   const ForgotPasswordScreen({
     super.key,
     required this.emailController,
+    required this.codeController,
+    required this.newPasswordController,
+    required this.step,
     required this.isLoading,
     required this.errorMessage,
-    required this.resetMessage,
-    required this.resetVisible,
+    required this.statusMessage,
+    required this.resetComplete,
     required this.onSendCode,
+    required this.onConfirmCode,
+    required this.onUseDifferentEmail,
     required this.onSignIn,
     required this.onGoogle,
   });
 
   final TextEditingController emailController;
+  final TextEditingController codeController;
+  final TextEditingController newPasswordController;
+
+  final ResetStep step;
   final bool isLoading;
+
+  /// A failure the user has to act on (bad address, wrong code, short
+  /// password, unreachable server).
   final String? errorMessage;
 
-  /// The honest answer from ApiService.requestPasswordResetResult.
-  final String? resetMessage;
+  /// A neutral status line: the server's constant answer, or the
+  /// confirmation that the password changed.
+  final String? statusMessage;
 
-  /// True once a reset request has been answered (always with the
-  /// feature-unavailable panel today).
-  final bool resetVisible;
+  /// True once confirm succeeded. Shows the done panel instead of the
+  /// form so a second tap cannot spend a consumed code.
+  final bool resetComplete;
 
   final VoidCallback onSendCode;
+  final VoidCallback onConfirmCode;
+  final VoidCallback onUseDifferentEmail;
   final VoidCallback onSignIn;
   final VoidCallback onGoogle;
 
+  @override
+  State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
+}
+
+class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
+  bool _obscureNewPassword = true;
+
   void _submit(VoidCallback action) {
-    if (!isLoading) action();
+    if (!widget.isLoading) action();
   }
 
   @override
@@ -59,7 +96,9 @@ class ForgotPasswordScreen extends StatelessWidget {
               const Center(child: AuthLogo()),
               const SizedBox(height: AppSpacing.lg),
               Text(
-                'Forgot Password?',
+                widget.step == ResetStep.code
+                    ? 'Enter Your Code'
+                    : 'Forgot Password?',
                 textAlign: TextAlign.center,
                 style: textTheme.headlineMedium?.copyWith(
                   fontWeight: FontWeight.w700,
@@ -68,7 +107,11 @@ class ForgotPasswordScreen extends StatelessWidget {
               ),
               const SizedBox(height: AppSpacing.sm),
               Text(
-                "Enter your email and we'll send you a verification code.",
+                widget.step == ResetStep.code
+                    ? 'Enter the 5-digit code from your email and choose '
+                        'a new password.'
+                    : "Enter your email and we'll send you a "
+                        '5-digit verification code.',
                 textAlign: TextAlign.center,
                 style: textTheme.bodyMedium?.copyWith(
                   color: AppColors.textSecondary,
@@ -76,38 +119,113 @@ class ForgotPasswordScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: AppSpacing.xxxl),
-              if (errorMessage != null) ...[
-                AuthErrorBanner(message: errorMessage!),
+              if (widget.errorMessage != null) ...[
+                AuthErrorBanner(message: widget.errorMessage!),
                 const SizedBox(height: AppSpacing.md),
               ],
-              AuthTextField(
-                controller: emailController,
-                label: 'Email address',
-                hint: 'example@gmail.com',
-                icon: LucideIcons.mail,
-                keyboardType: TextInputType.emailAddress,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) => _submit(onSendCode),
-                autofillHints: const [AutofillHints.email],
-                enabled: !isLoading,
-              ),
-              const SizedBox(height: AppSpacing.xxl),
-              AuthPrimaryButton(
-                label: 'SEND CODE',
-                loading: isLoading,
-                onPressed: onSendCode,
-              ),
-              if (resetVisible) ...[
+              if (widget.statusMessage != null) ...[
+                _ResetInfoPanel(
+                  message: widget.statusMessage!,
+                  done: widget.resetComplete,
+                  icon: widget.resetComplete
+                      ? LucideIcons.circleCheck
+                      : LucideIcons.keyRound,
+                ),
+                const SizedBox(height: AppSpacing.md),
+              ],
+              if (widget.resetComplete) ...[
                 const SizedBox(height: AppSpacing.xl),
-                _ResetUnavailablePanel(
-                  message: resetMessage,
-                  onGoogle: onGoogle,
+                AuthPrimaryButton(
+                  label: 'BACK TO SIGN IN',
+                  onPressed: widget.onSignIn,
+                ),
+              ] else if (widget.step == ResetStep.code) ...[
+                AuthTextField(
+                  controller: widget.codeController,
+                  label: '5-digit code',
+                  hint: '12345',
+                  icon: LucideIcons.shieldCheck,
+                  keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.next,
+                  maxLength: 5,
+                  onSubmitted: (_) => FocusScope.of(context).nextFocus(),
+                  enabled: !widget.isLoading,
+                ),
+                const SizedBox(height: AppSpacing.md),
+                AuthTextField(
+                  controller: widget.newPasswordController,
+                  label: 'New password',
+                  hint: 'At least 8 characters',
+                  icon: LucideIcons.lock,
+                  obscure: _obscureNewPassword,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _submit(widget.onConfirmCode),
+                  autofillHints: const [AutofillHints.newPassword],
+                  enabled: !widget.isLoading,
+                  suffixIcon: IconButton(
+                    tooltip: _obscureNewPassword
+                        ? 'Show password'
+                        : 'Hide password',
+                    onPressed: () => setState(
+                      () => _obscureNewPassword = !_obscureNewPassword,
+                    ),
+                    icon: Icon(
+                      _obscureNewPassword
+                          ? LucideIcons.eyeOff
+                          : LucideIcons.eye,
+                      size: 20,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.xxl),
+                AuthPrimaryButton(
+                  label: 'RESET PASSWORD',
+                  loading: widget.isLoading,
+                  onPressed: widget.onConfirmCode,
+                ),
+                const SizedBox(height: AppSpacing.md),
+                AuthLink(
+                  label: 'Use a different email',
+                  onPressed:
+                      widget.isLoading ? null : widget.onUseDifferentEmail,
+                ),
+              ] else ...[
+                AuthTextField(
+                  controller: widget.emailController,
+                  label: 'Email address',
+                  hint: 'example@gmail.com',
+                  icon: LucideIcons.mail,
+                  keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _submit(widget.onSendCode),
+                  autofillHints: const [AutofillHints.email],
+                  enabled: !widget.isLoading,
+                ),
+                const SizedBox(height: AppSpacing.xxl),
+                AuthPrimaryButton(
+                  label: 'SEND CODE',
+                  loading: widget.isLoading,
+                  onPressed: widget.onSendCode,
+                ),
+                const SizedBox(height: AppSpacing.xl),
+                OutlinedButton.icon(
+                  onPressed: widget.isLoading ? null : widget.onGoogle,
+                  icon: const BrandIcon(brand: AppBrand.google, size: 20),
+                  label: const Text('Continue with Google'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.textPrimary,
+                    side: const BorderSide(color: AppColors.divider),
+                    minimumSize: const Size.fromHeight(48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.full),
+                    ),
+                  ),
                 ),
               ],
               const SizedBox(height: AppSpacing.xxl),
               AuthLink(
                 label: 'Already have an account? Sign In',
-                onPressed: onSignIn,
+                onPressed: widget.isLoading ? null : widget.onSignIn,
               ),
             ],
           ),
@@ -117,20 +235,23 @@ class ForgotPasswordScreen extends StatelessWidget {
   }
 }
 
-/// The honest answer when a reset is requested today: nothing was sent,
-/// and Google sign-in is the working way back into the account.
-class _ResetUnavailablePanel extends StatelessWidget {
-  const _ResetUnavailablePanel({
+/// A neutral status panel: what the server actually said, in the app's
+/// own wording, without claiming an email reached a real mailbox.
+class _ResetInfoPanel extends StatelessWidget {
+  const _ResetInfoPanel({
     required this.message,
-    required this.onGoogle,
+    required this.done,
+    required this.icon,
   });
 
-  final String? message;
-  final VoidCallback onGoogle;
+  final String message;
+  final bool done;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final color = done ? AppColors.success : AppColors.accent;
 
     return Container(
       padding: const EdgeInsets.all(AppSpacing.lg),
@@ -145,15 +266,15 @@ class _ResetUnavailablePanel extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Icon(
-                LucideIcons.keyRound,
-                color: AppColors.accent,
+              Icon(
+                icon,
+                color: color,
                 size: 20,
               ),
               const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Text(
-                  "Password reset isn't available yet",
+                  done ? 'Password updated' : 'Code requested',
                   style: textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
@@ -163,35 +284,14 @@ class _ResetUnavailablePanel extends StatelessWidget {
           ),
           const SizedBox(height: AppSpacing.sm),
           Text(
-            message ??
-                "The reset service isn't connected yet, so no code was "
-                    'sent.',
+            done
+                ? 'Every session on this account was signed out. Sign in '
+                    'with your new password.'
+                : '$message It expires in 15 minutes, and only 5 wrong '
+                      'guesses are allowed before you need a new code.',
             style: textTheme.bodySmall?.copyWith(
               color: AppColors.textSecondary,
               height: 1.5,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            'No email was sent. Sign in with Google instead — it is '
-                'already enabled.',
-            style: textTheme.bodySmall?.copyWith(
-              color: AppColors.textSecondary,
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          OutlinedButton.icon(
-            onPressed: onGoogle,
-            icon: const BrandIcon(brand: AppBrand.google, size: 20),
-            label: const Text('Continue with Google'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.textPrimary,
-              side: const BorderSide(color: AppColors.divider),
-              minimumSize: const Size.fromHeight(48),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadius.full),
-              ),
             ),
           ),
         ],

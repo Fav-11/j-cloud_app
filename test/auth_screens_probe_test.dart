@@ -4,14 +4,27 @@
 //   * all three screens pump at 360×800 and 1280×900 with no overflow;
 //   * the panel is capped at 430 and centred on a wide surface;
 //   * the links navigate between the three screens;
-//   * the forgot-password answer is the honest "not available" panel;
+//   * the forgot-password flow issues a code and then swaps it for a new
+//     password against a scripted server, without hitting the network;
 //   * the Apple button reports unavailability instead of faking success.
+
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:my_cloud_app/screens/login_screen.dart';
+import 'package:my_cloud_app/services/api_service.dart';
+
+const String _onlineBase = 'http://online.test';
+
+const String _resetRequestPath = '/api/v1/auth/password-reset/request';
+const String _resetConfirmPath = '/api/v1/auth/password-reset/confirm';
+
+const String _resetConstantMessage =
+    'If an account exists for that email, a reset code has been sent.';
 
 Future<void> _pumpAuth(
   WidgetTester tester,
@@ -42,6 +55,59 @@ Future<void> _pumpAuth(
 
 void _expectNoOverflow(WidgetTester tester, String screen) {
   expect(tester.takeException(), isNull, reason: '$screen overflowed');
+}
+
+/// Answers one scripted response per request and records what was sent,
+/// so the reset flow is driven with no network and no server.
+class _ScriptedClient extends http.BaseClient {
+  _ScriptedClient();
+
+  final List<http.Request> requests = <http.Request>[];
+  final List<Object Function(http.Request)> _script =
+      <Object Function(http.Request)>[];
+
+  void respondJson(int status, Map<String, dynamic> body) {
+    _script.add((_) => http.Response(
+          jsonEncode(body),
+          status,
+          headers: <String, String>{'content-type': 'application/json'},
+        ));
+  }
+
+  int callsTo(String path) =>
+      requests.where((http.Request r) => r.url.path == path).length;
+
+  Map<String, dynamic> bodyOf(String path) {
+    final request = requests.lastWhere(
+      (http.Request r) => r.url.path == path,
+    );
+
+    return (jsonDecode(request.body) as Map).cast<String, dynamic>();
+  }
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requests.add(request as http.Request);
+
+    if (_script.isEmpty) {
+      throw StateError(
+        'Unexpected HTTP request ${request.method} ${request.url}',
+      );
+    }
+
+    final result = _script.removeAt(0)(request);
+
+    if (result is Exception || result is Error) throw result;
+
+    final response = result as http.Response;
+
+    return http.StreamedResponse(
+      Stream<List<int>>.fromIterable(<List<int>>[response.bodyBytes]),
+      response.statusCode,
+      headers: response.headers,
+      request: request,
+    );
+  }
 }
 
 /// Scrolls a link into view before tapping it: at 1.3x text scale the
@@ -123,21 +189,126 @@ void main() {
     _expectNoOverflow(tester, 'Forgot password @1.3x');
   });
 
-  testWidgets('forgot password answers honestly and points at Google',
+  testWidgets('forgot password issues a code, then swaps it for a password',
       (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final client = _ScriptedClient();
+    final originalOnline = ApiService.onlineBaseUrl;
+
+    ApiService.setBaseUrlsForTesting(online: _onlineBase);
+    ApiService.setHttpClientForTesting(client);
+
+    addTearDown(() {
+      ApiService.setHttpClientForTesting(http.Client());
+      ApiService.setBaseUrlsForTesting(online: originalOnline);
+    });
+
     await _pumpAuth(tester, const Size(360, 800));
 
     await _tapLink(tester, 'Forgot Password?');
 
-    await tester.enterText(find.byType(TextField).first, 'owner@example.com');
+    await tester.enterText(
+      find.byType(TextField).first,
+      'owner@example.com',
+    );
+
+    // Step 1. The backend answers one constant 202 body, and the screen
+    // shows exactly that sentence - never "no such account", and
+    // never a claim that a mailbox received the code.
+    client.respondJson(202, <String, dynamic>{
+      'ok': true,
+      'message': _resetConstantMessage,
+    });
+
     await tester.tap(find.text('SEND CODE'));
     await tester.pumpAndSettle();
 
-    // Title and service message both say it is not available.
-    expect(find.textContaining("isn't available yet"), findsWidgets);
-    expect(find.textContaining('Continue with Google'), findsOneWidget);
-    // Nothing claims a code was sent; the panel says none was.
-    expect(find.textContaining('No email was sent'), findsOneWidget);
+    expect(client.callsTo(_resetRequestPath), 1);
+    expect(client.bodyOf(_resetRequestPath)['email'], 'owner@example.com');
+
+    expect(find.text('Enter Your Code'), findsOneWidget);
+    expect(find.textContaining(_resetConstantMessage), findsOneWidget);
+    expect(find.text('SEND CODE'), findsNothing);
+
+    // Step 2: the emailed code plus the new password.
+    await tester.enterText(find.byType(TextField).first, '12345');
+    await tester.enterText(find.byType(TextField).at(1), 'new-password-1');
+
+    client.respondJson(200, <String, dynamic>{
+      'ok': true,
+      'message': 'Your password has been changed.',
+    });
+
+    await tester.tap(find.text('RESET PASSWORD'));
+    await tester.pumpAndSettle();
+
+    final confirmBody = client.bodyOf(_resetConfirmPath);
+
+    expect(client.callsTo(_resetConfirmPath), 1);
+    expect(confirmBody['email'], 'owner@example.com');
+    expect(confirmBody['code'], '12345');
+    expect(confirmBody['new_password'], 'new-password-1');
+
+    // Done panel, not the form: a spent code cannot be tapped twice.
+    expect(find.text('Password updated'), findsOneWidget);
+    expect(
+      find.textContaining('Every session on this account was signed out'),
+      findsOneWidget,
+    );
+    expect(find.text('BACK TO SIGN IN'), findsOneWidget);
+    expect(find.text('RESET PASSWORD'), findsNothing);
+  });
+
+  testWidgets('a refused reset code stays on the code step with the reason',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final client = _ScriptedClient();
+    final originalOnline = ApiService.onlineBaseUrl;
+
+    ApiService.setBaseUrlsForTesting(online: _onlineBase);
+    ApiService.setHttpClientForTesting(client);
+
+    addTearDown(() {
+      ApiService.setHttpClientForTesting(http.Client());
+      ApiService.setBaseUrlsForTesting(online: originalOnline);
+    });
+
+    await _pumpAuth(tester, const Size(360, 800));
+
+    await _tapLink(tester, 'Forgot Password?');
+
+    await tester.enterText(
+      find.byType(TextField).first,
+      'owner@example.com',
+    );
+
+    client.respondJson(202, <String, dynamic>{
+      'ok': true,
+      'message': _resetConstantMessage,
+    });
+
+    await tester.tap(find.text('SEND CODE'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '99999');
+    await tester.enterText(find.byType(TextField).at(1), 'new-password-1');
+
+    // The server's own detail is what makes a wrong code recoverable.
+    client.respondJson(400, <String, dynamic>{
+      'detail': 'That code is not valid. Request a new one.',
+    });
+
+    await tester.tap(find.text('RESET PASSWORD'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('That code is not valid. Request a new one.'),
+      findsOneWidget,
+    );
+    expect(find.text('Password updated'), findsNothing);
+    expect(find.text('Enter Your Code'), findsOneWidget);
   });
 
   testWidgets('Apple reports that it is not available yet',
