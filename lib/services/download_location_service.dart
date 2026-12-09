@@ -25,6 +25,18 @@ class DownloadLocation {
   final String name;
 }
 
+/// Whether an explicit download currently has somewhere usable to go.
+enum DownloadLocationState {
+  /// The user has never selected a folder.
+  none,
+
+  /// A folder was selected, but its saved permission is no longer valid.
+  invalid,
+
+  /// A folder is selected and its write permission is still held.
+  usable,
+}
+
 /// Why a folder choice did not happen.
 enum DownloadLocationResult {
   /// The user picked a folder.
@@ -46,10 +58,11 @@ class DownloadLocationService {
   static const String _uriKey = 'download_location_tree_uri';
   static const String _nameKey = 'download_location_tree_name';
 
-  static SharedPreferences? _prefs;
-
-  static Future<SharedPreferences> _prefsAsync() async {
-    return _prefs ??= await SharedPreferences.getInstance();
+  // SharedPreferences already caches its instance; keeping a second
+  // cache here made tests (and a mocked preference reset) see stale
+  // values.
+  static Future<SharedPreferences> _prefsAsync() {
+    return SharedPreferences.getInstance();
   }
 
   /// The saved folder, or null when the user has not picked one yet.
@@ -59,6 +72,43 @@ class DownloadLocationService {
     if (uri == null || uri.isEmpty) return null;
     final name = prefs.getString(_nameKey) ?? 'Selected folder';
     return DownloadLocation(treeUri: uri, name: name);
+  }
+
+  /// Checks both the saved choice and the Android permission behind it.
+  ///
+  /// A saved URI alone is not enough: the user can revoke the folder
+  /// access in Android settings, or the provider can drop the persisted
+  /// grant. That is distinct from never having chosen a folder.
+  static Future<DownloadLocationState> state() async {
+    final location = await current();
+    if (location == null) return DownloadLocationState.none;
+
+    try {
+      final granted = await _channel.invokeMethod<bool>(
+        'hasFolderPermission',
+        {'treeUri': location.treeUri},
+      );
+      return granted == true
+          ? DownloadLocationState.usable
+          : DownloadLocationState.invalid;
+    } on PlatformException {
+      return DownloadLocationState.invalid;
+    } on MissingPluginException {
+      return DownloadLocationState.invalid;
+    }
+  }
+
+  /// User-facing text for a missing or unusable download location.
+  static String messageFor(DownloadLocationState state) {
+    switch (state) {
+      case DownloadLocationState.none:
+        return 'Select a download location';
+      case DownloadLocationState.invalid:
+        return 'Your selected download folder is no longer available. '
+            'Choose it again in Settings.';
+      case DownloadLocationState.usable:
+        return '';
+    }
   }
 
   /// Asks the user for a folder and remembers it.

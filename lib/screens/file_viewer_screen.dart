@@ -28,6 +28,7 @@ import 'package:video_player/video_player.dart';
 
 import '../models/app_file.dart';
 import '../services/api_service.dart';
+import '../services/download_location_service.dart';
 import '../services/transfer_manager.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
@@ -334,6 +335,18 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
 
   Future<void> _download() async {
     final messenger = ScaffoldMessenger.of(context);
+
+    final locationState = await DownloadLocationService.state();
+
+    if (locationState != DownloadLocationState.usable) {
+      final message = DownloadLocationService.messageFor(locationState);
+      if (locationState == DownloadLocationState.none) {
+        AppSnackBar.show(messenger, message);
+      } else {
+        AppSnackBar.error(messenger, message);
+      }
+      return;
+    }
 
     try {
       final directory = await getApplicationDocumentsDirectory();
