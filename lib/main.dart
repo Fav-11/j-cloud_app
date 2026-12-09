@@ -18,6 +18,7 @@ import 'services/connectivity_service.dart';
 import 'services/laptop_trust.dart';
 import 'services/notification_service.dart';
 import 'services/push_notification_service.dart';
+import 'services/transfer_history_store.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -117,6 +118,14 @@ Future<void> _initializeServices() async {
   // only starts timers/listeners and belongs to the critical path's
   // tail, not behind optional push work.
   await ApiService.init();
+
+  // Feature 1: drop transfer history older than the retention window.
+  // Best-effort, off the critical path: storage failure never blocks
+  // startup and never changes the first screen.
+  // One-time rewrite of the history key layout (month keys to day keys);
+  // a no-op once every account has been migrated.
+  unawaited(TransferHistoryStore.instance.migrateToDayKeys());
+  unawaited(TransferHistoryStore.instance.pruneAllAccounts());
 
   ConnectivityService.instance.start();
 }

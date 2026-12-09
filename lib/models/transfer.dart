@@ -17,13 +17,40 @@
 /// Direction of a transfer.
 enum TransferDirection { upload, download }
 
+/// What kind of work a task represents.
+///
+/// [cloudSave] is not a third direction: the phone only follows a job the
+/// laptop runs, and the task still carries [TransferDirection.download]
+/// so older screens keep rendering a sensible icon.
+enum TransferType {
+  upload('Upload'),
+  download('Download'),
+  cloudSave('Cloud save');
+
+  const TransferType(this.label);
+
+  /// Short, user-facing name.
+  final String label;
+}
+
 /// Lifecycle of a transfer.
 ///
 /// Note `queued` and `cancelled`, which the old mock `TransferState` had
 /// no equivalent for, and the absence of `paused`, which the engine has
 /// never supported. The two vocabularies were never reconcilable; this
 /// one describes what the code actually does.
-enum TransferStatus { queued, running, completed, failed, cancelled }
+enum TransferStatus {
+  queued('Queued'),
+  running('Transferring'),
+  completed('Completed'),
+  failed('Failed'),
+  cancelled('Cancelled');
+
+  const TransferStatus(this.label);
+
+  /// Short, user-facing name.
+  final String label;
+}
 
 /// A single upload or download tracked by the TransferManager.
 class TransferTask {
@@ -35,15 +62,58 @@ class TransferTask {
     this.cloudProvider,
     this.destinationLabel,
     this.notifyCompletion = true,
-  });
+    this.sourcePath,
+    this.destinationPath,
+    this.destinationSaved,
+    this.ownerAccountId,
+    this.restoredFromLaptop = false,
+    TransferType? transferType,
+  }) : transferType = transferType ??
+            (cloudProvider != null
+                ? TransferType.cloudSave
+                : direction == TransferDirection.upload
+                    ? TransferType.upload
+                    : TransferType.download);
 
   final String id;
   final TransferDirection direction;
   final String fileName;
 
+  /// What this task is doing. Derived in the constructor when not given.
+  final TransferType transferType;
+
+  /// Where the bytes came from, e.g. the phone file path of an upload.
+  ///
+  /// Personal data: shown only in the local details sheet and kept in
+  /// app-private history. Never logged or sent anywhere.
+  String? sourcePath;
+
+  /// Where the bytes are going, or where they ended up. For a download
+  /// this is the app-storage path until the copy into the chosen folder
+  /// succeeds, then that folder. Personal data, same rules as
+  /// [sourcePath].
+  String? destinationPath;
+
+  /// True only when the bytes reached the intended destination -- the
+  /// chosen Android folder for a download/hand-off, or the cloud for a
+  /// cloud save. False when only the app-storage copy exists. Null while
+  /// the task is active, or when the outcome is not known.
+  bool? destinationSaved;
+
   /// Item 3A: history restored from the laptop is not a new local event.
   /// Server-origin background/restored alerts belong to the next push batch.
   final bool notifyCompletion;
+
+  /// The signed-in account that started this task, captured when it was
+  /// enqueued. Null when it was created while signed out. It is never
+  /// reassigned: a later sign-in must not inherit an earlier account's
+  /// live transfer or its paths.
+  final String? ownerAccountId;
+
+  /// True for a cloud save reconstructed from the laptop's job list.
+  /// The laptop response carries no transfer timestamps, so local
+  /// wall-clock values must not be presented as the save's real times.
+  final bool restoredFromLaptop;
 
   /// F10. Set only for a cloud save: 'onedrive' (later 'google_drive').
   /// The laptop sends the bytes to the cloud; the phone only follows the
@@ -88,9 +158,21 @@ class TransferTask {
 
   /// Set when the task starts running, not when it is queued, so rate
   /// and ETA are not diluted by time spent waiting behind other work.
-  DateTime startedAt = DateTime.now();
+  /// Null means the real start time is not known (for example, a cloud
+  /// save restored from the laptop).
+  DateTime? startedAt;
 
   DateTime? finishedAt;
+
+  /// Stamps the real completion time for a transfer this phone ran.
+  ///
+  /// A restored cloud save has no authoritative timestamps in the laptop
+  /// response, so its finish time stays null instead of being replaced
+  /// with the moment this phone restored it.
+  void recordLocalFinishTime() {
+    if (restoredFromLaptop) return;
+    finishedAt = DateTime.now();
+  }
 
   /// Set by the manager; consulted by the in-flight operation.
   bool cancelRequested = false;

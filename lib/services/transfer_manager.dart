@@ -13,12 +13,111 @@ import '../models/transfer.dart' as fmt;
 import 'api_service.dart';
 import 'cloud/cloud_save_records.dart';
 import 'download_location_service.dart';
+import 'transfer_history_store.dart';
 
 /// Re-exported so every existing
 /// `import '../services/transfer_manager.dart'` keeps resolving
 /// TransferTask / TransferStatus / TransferDirection after they moved to
 /// models/transfer.dart. transfers_screen.dart needs no edit.
 export '../models/transfer.dart';
+
+/// One file in a [TransferManager.downloadBulkSequentially] batch.
+class BulkDownloadItem {
+  const BulkDownloadItem({
+    required this.filePath,
+    required this.fileName,
+    required this.savePath,
+  });
+
+  final String filePath;
+  final String fileName;
+  final String savePath;
+}
+
+/// What a sequential bulk download actually did.
+class BulkDownloadSummary {
+  const BulkDownloadSummary({
+    required this.requested,
+    required this.completed,
+    required this.cancelled,
+    required this.failedItems,
+  });
+
+  final int requested;
+  final int completed;
+  final int cancelled;
+
+  /// Files that failed, in request order.
+  ///
+  /// Kept whole rather than as names so "Retry failed" can re-run the
+  /// same source path and destination without rebuilding them.
+  final List<BulkDownloadItem> failedItems;
+
+  int get failed => failedItems.length;
+
+  List<String> get failedNames => [
+        for (final item in failedItems) item.fileName,
+      ];
+
+  /// One line for the screen: counts first, then at most three names.
+  String get message {
+    if (requested == 0) return 'Nothing to download.';
+
+    if (completed == requested) {
+      return 'Downloaded $completed file${completed == 1 ? '' : 's'}.';
+    }
+
+    final buffer = StringBuffer('Downloaded $completed of $requested');
+
+    if (cancelled > 0) {
+      buffer.write(' ($cancelled cancelled)');
+    }
+
+    if (failedNames.isNotEmpty) {
+      final shown = failedNames.take(3).join(', ');
+      final hidden = failedNames.length - 3;
+      buffer.write('. Failed: $shown');
+      if (hidden > 0) {
+        buffer.write(' and $hidden more');
+      }
+    }
+
+    buffer.write('.');
+    return buffer.toString();
+  }
+}
+
+/// Save paths for a bulk download under [directory].
+///
+/// Two selected files can share a name; the later one becomes
+/// "report (2).pdf" so the batch cannot overwrite the earlier download.
+/// The extension is preserved, and a name without one gets the suffix
+/// at the end.
+List<String> buildBulkDownloadPaths(
+  String directory,
+  Iterable<String> names,
+) {
+  final used = <String>{};
+  final paths = <String>[];
+
+  for (final name in names) {
+    var candidate = name;
+    var counter = 2;
+
+    while (!used.add(candidate)) {
+      final dot = name.lastIndexOf('.');
+      final hasExtension = dot > 0 && dot < name.length - 1;
+      final stem = hasExtension ? name.substring(0, dot) : name;
+      final extension = hasExtension ? name.substring(dot) : '';
+      candidate = '$stem ($counter)$extension';
+      counter += 1;
+    }
+
+    paths.add('$directory/$candidate');
+  }
+
+  return paths;
+}
 
 /// Engine that owns every in-flight upload and download.
 ///
@@ -129,6 +228,18 @@ class TransferManager {
     tasks.value = list;
   }
 
+  /// Remove only [ownerAccountId]'s finished tasks.
+  ///
+  /// Null matches tasks enqueued while signed out. Active work is never
+  /// removed, and another account's cards are left alone.
+  void clearFinishedForAccount(String? ownerAccountId) {
+    final list = List<TransferTask>.from(tasks.value)
+      ..removeWhere(
+        (t) => t.isFinished && t.ownerAccountId == ownerAccountId,
+      );
+    tasks.value = list;
+  }
+
   /// Request cancellation of an in-flight or queued task.
   ///
   /// A queued task settles immediately -- it has no bytes in flight, so
@@ -143,7 +254,8 @@ class TransferManager {
     if (t.status == TransferStatus.queued) {
       _pending.removeWhere((j) => j.task.id == id);
       t.status = TransferStatus.cancelled;
-      t.finishedAt = DateTime.now();
+      t.recordLocalFinishTime();
+      _recordHistory(t);
     }
 
     _emit(force: true);
@@ -166,8 +278,9 @@ class TransferManager {
       if (job.task.cancelRequested) {
         if (!job.task.isFinished) {
           job.task.status = TransferStatus.cancelled;
-          job.task.finishedAt = DateTime.now();
+          job.task.recordLocalFinishTime();
         }
+        _recordHistory(job.task);
         _emit(force: true);
         continue;
       }
@@ -190,7 +303,8 @@ class TransferManager {
       if (!t.isFinished) {
         t.status = TransferStatus.failed;
         t.error = 'Transfer failed unexpectedly.';
-        t.finishedAt = DateTime.now();
+        t.recordLocalFinishTime();
+        _recordHistory(t);
       }
     } finally {
       _running -= 1;
@@ -209,12 +323,19 @@ class TransferManager {
     String? destinationDirectory,
   }) {
     final id = _nextId();
+    final fileName = file.path.split(Platform.pathSeparator).last;
 
     final task = TransferTask(
       id: id,
       direction: TransferDirection.upload,
-      fileName: file.path.split(Platform.pathSeparator).last,
+      fileName: fileName,
       status: TransferStatus.queued,
+      sourcePath: file.path,
+      destinationPath: _uploadDestinationPath(
+        destinationDirectory,
+        fileName,
+      ),
+      ownerAccountId: ApiService.currentAccountIdSync,
     );
 
     try {
@@ -275,13 +396,21 @@ class TransferManager {
       task.errorStatusCode = result.statusCode;
     }
 
-    task.finishedAt = DateTime.now();
+    task.destinationSaved = task.status == TransferStatus.completed;
+    task.recordLocalFinishTime();
+    _recordHistory(task);
     _emit(force: true);
   }
 
   // ------------------------------------------------------------
   // DOWNLOAD
   // ------------------------------------------------------------
+
+  /// Shown on a completed hand-off download whose only copy is the one
+  /// in app storage: no folder was chosen, or the copy into the chosen
+  /// folder failed. The transfer itself still completes.
+  static const String appStorageOnlyNotice =
+      'Downloaded to app storage only';
 
   /// Queue a streaming download. Returns the task id.
   ///
@@ -294,6 +423,9 @@ class TransferManager {
   /// [moveToDownloadFolder] is false when the download must stay where
   /// it is. [keepTempCopy] keeps the local file after it has been copied
   /// into the chosen folder - the Share / Save as hand-off needs it.
+  /// Such a hand-off does not require a chosen folder: when there is
+  /// none, or the copy into it fails, the completed task reports
+  /// [appStorageOnlyNotice] instead of claiming the folder was written.
   String enqueueDownload({
     required String filePath,
     required String fileName,
@@ -308,6 +440,9 @@ class TransferManager {
       direction: TransferDirection.download,
       fileName: fileName,
       status: TransferStatus.queued,
+      sourcePath: filePath,
+      destinationPath: savePath,
+      ownerAccountId: ApiService.currentAccountIdSync,
     );
 
     _add(task);
@@ -368,6 +503,7 @@ class TransferManager {
 
     if (task.cancelRequested) {
       task.status = TransferStatus.cancelled;
+      task.destinationSaved = false;
     } else if (file != null) {
       task.status = TransferStatus.completed;
       task.progress = 1.0;
@@ -379,14 +515,70 @@ class TransferManager {
       }
       if (moveToDownloadFolder) {
         await _moveToDownloadFolder(task, file, keepTempCopy: keepTempCopy);
+      } else {
+        // The app-storage path was the requested destination, not a
+        // successful save into the user's chosen folder.
+        task.destinationSaved = false;
       }
     } else {
       task.status = TransferStatus.failed;
       task.error ??= 'Download failed.';
+      task.destinationSaved = false;
     }
 
-    task.finishedAt = DateTime.now();
+    task.recordLocalFinishTime();
+    _recordHistory(task);
     _emit(force: true);
+  }
+
+  /// Downloads [items] strictly one at a time and summarizes the batch.
+  ///
+  /// Each file is still a normal task: it appears in Transfers with
+  /// progress and its own cancel action, and its terminal state goes to
+  /// history. A failure or cancellation is counted and the next file
+  /// starts, so one bad file cannot strand the rest.
+  ///
+  /// Each file goes through [enqueueDownload], so the scheduler's
+  /// [maxConcurrent] limit and the normal task bookkeeping still apply;
+  /// the batch waits for each task to settle before queueing the next,
+  /// so it uses at most one slot at a time.
+  Future<BulkDownloadSummary> downloadBulkSequentially(
+    List<BulkDownloadItem> items,
+  ) async {
+    var completed = 0;
+    var cancelled = 0;
+    final failedItems = <BulkDownloadItem>[];
+
+    for (final item in items) {
+      final id = enqueueDownload(
+        filePath: item.filePath,
+        fileName: item.fileName,
+        savePath: item.savePath,
+      );
+
+      final task = taskById(id);
+
+      // A queued task cancelled by the user settles without running,
+      // which is why this waits on the terminal state, not on bytes.
+      while (task != null && task.isActive) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+
+      if (task?.status == TransferStatus.completed) {
+        completed += 1;
+      } else if (task?.status == TransferStatus.cancelled) {
+        cancelled += 1;
+      } else {
+        failedItems.add(item);
+      }
+    }
+
+    return BulkDownloadSummary(
+      requested: items.length,
+      completed: completed,
+      cancelled: cancelled,
+      failedItems: failedItems,
+    );
   }
 
   /// Copies the finished download into the folder the user chose in
@@ -395,13 +587,23 @@ class TransferManager {
   /// When no folder has been chosen, or the copy fails, the temporary
   /// file stays where it is and the transfer note says so: the user
   /// must not lose a download because a folder write went wrong.
+  ///
+  /// A hand-off ([keepTempCopy]) treats the app-storage copy as the
+  /// deliverable, so it reports [appStorageOnlyNotice] whenever that is
+  /// the only copy that exists. Ordinary Download File keeps its own
+  /// more specific copy-failure note; its no-folder case is already
+  /// blocked before the transfer starts.
   Future<void> _moveToDownloadFolder(
     TransferTask task,
     File file, {
     required bool keepTempCopy,
   }) async {
     final location = await DownloadLocationService.current();
-    if (location == null) return;
+    if (location == null) {
+      task.destinationSaved = false;
+      if (keepTempCopy) task.notice = appStorageOnlyNotice;
+      return;
+    }
 
     final savedName = await DownloadLocationService.saveDownload(
       path: file.path,
@@ -409,11 +611,16 @@ class TransferManager {
     );
 
     if (savedName == null) {
-      task.notice =
-          'Could not save to ${location.name}. The file is still in the app folder.';
+      task.destinationSaved = false;
+      task.notice = keepTempCopy
+          ? appStorageOnlyNotice
+          : 'Could not save to ${location.name}. The file is still in the app folder.';
       return;
     }
 
+    task.destinationSaved = true;
+    final separator = location.treeUri.endsWith('/') ? '' : '/';
+    task.destinationPath = '${location.treeUri}$separator$savedName';
     task.notice = 'Saved to ${location.name}';
 
     if (keepTempCopy) return;
@@ -466,6 +673,9 @@ class TransferManager {
       status: TransferStatus.running,
       cloudProvider: provider,
       destinationLabel: destinationLabel,
+      sourcePath: filePath,
+      destinationPath: destinationLabel,
+      ownerAccountId: ApiService.currentAccountIdSync,
     );
     task.totalBytes = totalBytes > 0 ? totalBytes : -1;
     _add(task);
@@ -512,7 +722,9 @@ class TransferManager {
     task.status = status;
     task.error = error;
     task.notice = notice;
-    task.finishedAt = DateTime.now();
+    task.destinationSaved = status == TransferStatus.completed;
+    task.recordLocalFinishTime();
+    _recordHistory(task);
     final jobId = task.cloudJobId;
     if (settled && jobId != null) {
       unawaited(CloudSaveRecords.markSeen(jobId));
@@ -734,6 +946,8 @@ class TransferManager {
           cloudProvider: provider,
           destinationLabel: label,
           notifyCompletion: false,
+          ownerAccountId: ApiService.currentAccountIdSync,
+          restoredFromLaptop: true,
         );
         task.cloudJobId = jobId;
         if (job.totalBytes > 0) task.totalBytes = job.totalBytes;
@@ -811,10 +1025,22 @@ class TransferManager {
     return 'the cloud';
   }
 
-  /// Cloud saves to [provider] that have not finished.
-  List<TransferTask> activeCloudSaves(String provider) => tasks.value
-      .where((t) => t.cloudProvider == provider && t.isActive)
-      .toList();
+  /// Cloud saves to [provider] that this account has not finished.
+  ///
+  /// Scoped like the live cards: disconnecting a provider must not cancel
+  /// a save another account left running.
+  List<TransferTask> activeCloudSaves(String provider) {
+    final owner = ApiService.currentAccountIdSync;
+
+    return tasks.value
+        .where(
+          (t) =>
+              t.cloudProvider == provider &&
+              t.isActive &&
+              t.ownerAccountId == owner,
+        )
+        .toList();
+  }
 
   /// Cancels every unfinished save to [provider] and waits up to
   /// [timeout] for the laptop to confirm. Returns how many did not
@@ -839,6 +1065,51 @@ class TransferManager {
   void _add(TransferTask task) {
     final list = List<TransferTask>.from(tasks.value)..add(task);
     tasks.value = list;
+  }
+
+  // ------------------------------------------------------------
+  // HISTORY (Feature 1)
+  // ------------------------------------------------------------
+
+  /// Where an upload landed on the laptop. Names only; no bytes.
+  static String _uploadDestinationPath(
+    String? directory,
+    String fileName,
+  ) {
+    if (directory == null || directory.isEmpty) return fileName;
+
+    final separator =
+        (directory.endsWith('/') || directory.endsWith('\\')) ? '' : '\\';
+
+    return '$directory$separator$fileName';
+  }
+
+  /// Persist a terminal transfer in the background.
+  ///
+  /// History belongs to the account that enqueued the task, not to
+  /// whoever happens to be signed in when it finishes. A task created
+  /// while signed out has no owner and is never retroactively assigned
+  /// to an account. Storage failure must not change the task's status,
+  /// cancel it, or surface an error.
+  void _recordHistory(TransferTask task) {
+    if (!task.isFinished) return;
+
+    final accountId = task.ownerAccountId;
+
+    if (accountId == null || accountId.isEmpty) return;
+
+    unawaited(_writeHistory(task, accountId));
+  }
+
+  Future<void> _writeHistory(TransferTask task, String accountId) async {
+    try {
+      await TransferHistoryStore.instance.recordTerminal(
+        task,
+        accountId: accountId,
+      );
+    } catch (_) {
+      // History is best-effort and must never affect a transfer.
+    }
   }
 
   // ------------------------------------------------------------

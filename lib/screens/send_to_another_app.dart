@@ -1,9 +1,16 @@
 // lib/screens/send_to_another_app.dart
 //
-// F10 Phase 4: "Another app". Downloads the file to the phone exactly as
-// Download File does (same folder, same Transfers entry, same daily
-// limit), then hands it to Android with Share or Save as. All plans.
-// The downloaded copy is kept in the app's downloads.
+// F10 Phase 4: "Another app". Downloads the file to the phone for the
+// hand-off, then gives it to Android with Share or Save as. All plans.
+//
+// Unlike Download File this does NOT require a chosen download folder:
+// the app-storage copy is what Share / Save as read, and it is kept.
+// When a folder has been chosen in Settings the finished download is
+// also copied there. If no folder is chosen, or that copy fails, the
+// transfer still completes and its note reads
+// "Downloaded to app storage only" (TransferManager.appStorageOnlyNotice).
+// Quota is consumed once, by the download itself; the folder copy is a
+// local file operation and is never re-downloaded.
 
 import 'dart:async';
 
