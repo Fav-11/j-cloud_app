@@ -66,6 +66,7 @@ class _SettingsTabState extends State<SettingsTab> {
   // F7: sign-in methods of this account (null = unknown / signed out).
   Map<String, bool>? _authMethods;
   bool _isSettingPassword = false;
+  bool _isChangingPassword = false;
 
   // Persistent email-verification evidence.
   bool _isVerifyingEmail = false;
@@ -290,6 +291,52 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   // ------------------------------------------------------------
+  // STAGE6 Option D: CHANGE PASSWORD (password accounts)
+  // ------------------------------------------------------------
+
+  /// Asks for the current and the new password, then sends both; the API
+  /// layer attaches the stored phone refresh token as keep_refresh_token,
+  /// so this phone's session survives the server's revoke-others step.
+  Future<void> _changePassword() async {
+    if (_isChangingPassword) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+
+    final passwords = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => const _ChangePasswordDialog(),
+    );
+
+    if (passwords == null || !mounted) return;
+
+    setState(() => _isChangingPassword = true);
+
+    final result = await ApiService.changePasswordResult(
+      passwords['current']!,
+      passwords['new']!,
+    );
+
+    if (!mounted) return;
+
+    setState(() => _isChangingPassword = false);
+
+    if (result.isSuccess) {
+      AppSnackBar.success(
+        messenger,
+        'Password changed. Other sessions have been signed out.',
+      );
+    } else {
+      AppSnackBar.error(
+        messenger,
+        result.failure?.message ??
+            'Could not change the password. Try again.',
+      );
+    }
+
+    _loadAuthMethods();
+  }
+
+  // ------------------------------------------------------------
   // EMAIL VERIFICATION
   // ------------------------------------------------------------
 
@@ -450,6 +497,45 @@ class _SettingsTabState extends State<SettingsTab> {
               : const Icon(LucideIcons.chevronRight,
                   color: AppColors.textSecondary),
           onTap: _isSettingPassword ? null : _setPassword,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChangePasswordTile() {
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.md),
+      child: Material(
+        color: AppColors.surface,
+        clipBehavior: Clip.hardEdge,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          side: BorderSide(color: AppColors.divider),
+        ),
+        child: ListTile(
+          leading: const Icon(LucideIcons.keyRound, color: AppColors.accent),
+          title: const Text(
+            'Change password',
+            style: TextStyle(color: AppColors.textPrimary),
+          ),
+          subtitle: const Text(
+            'You sign in with a password. Other sessions are signed out '
+            'when you change it.',
+            style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+          ),
+          trailing: _isChangingPassword
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppColors.accent,
+                  ),
+                )
+              : const Icon(LucideIcons.chevronRight,
+                  color: AppColors.textSecondary),
+          onTap: _isChangingPassword ? null : _changePassword,
         ),
       ),
     );
@@ -854,6 +940,9 @@ class _SettingsTabState extends State<SettingsTab> {
                 // F7: only for accounts that sign in with Google alone.
                 if (user != null && _authMethods?['has_password'] == false)
                   _buildSetPasswordTile(),
+                // STAGE6 Option D: only for accounts that have a password.
+                if (user != null && _authMethods?['has_password'] == true)
+                  _buildChangePasswordTile(),
                 const SizedBox(height: AppSpacing.xxl),
 
                 ListTile(
@@ -1246,6 +1335,131 @@ class _SetPasswordDialogState extends State<_SetPasswordDialog> {
           ),
           onPressed: _submit,
           child: const Text('Continue'),
+        ),
+      ],
+    );
+  }
+}
+
+/// STAGE6 Option D. Current + new password, with a confirm field.
+class _ChangePasswordDialog extends StatefulWidget {
+  const _ChangePasswordDialog();
+
+  @override
+  State<_ChangePasswordDialog> createState() => _ChangePasswordDialogState();
+}
+
+class _ChangePasswordDialogState extends State<_ChangePasswordDialog> {
+  final _currentCtrl = TextEditingController();
+  final _passCtrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _currentCtrl.dispose();
+    _passCtrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final current = _currentCtrl.text;
+    final password = _passCtrl.text.trim();
+    String? error;
+
+    if (current.isEmpty) {
+      error = 'Enter your current password.';
+    } else if (password.length < 8) {
+      error = 'Use at least 8 characters.';
+    } else if (password.length > 128) {
+      error = 'Use at most 128 characters.';
+    } else if (password != _confirmCtrl.text.trim()) {
+      error = 'The two passwords do not match.';
+    }
+
+    if (error != null) {
+      setState(() => _error = error);
+      return;
+    }
+
+    Navigator.of(context).pop({'current': current, 'new': password});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      title: const Text(
+        'Change password',
+        style: TextStyle(
+          color: AppColors.textPrimary,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Other sessions will be signed out; this phone stays signed in.',
+              style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            TextField(
+              controller: _currentCtrl,
+              obscureText: true,
+              autofocus: true,
+              style: const TextStyle(color: AppColors.textPrimary),
+              decoration: const InputDecoration(
+                labelText: 'Current password',
+                labelStyle: TextStyle(color: AppColors.textSecondary),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            TextField(
+              controller: _passCtrl,
+              obscureText: true,
+              style: const TextStyle(color: AppColors.textPrimary),
+              decoration: const InputDecoration(
+                labelText: 'New password (8+ characters)',
+                labelStyle: TextStyle(color: AppColors.textSecondary),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            TextField(
+              controller: _confirmCtrl,
+              obscureText: true,
+              onSubmitted: (_) => _submit(),
+              style: const TextStyle(color: AppColors.textPrimary),
+              decoration: const InputDecoration(
+                labelText: 'Repeat new password',
+                labelStyle: TextStyle(color: AppColors.textSecondary),
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                _error!,
+                style: const TextStyle(color: AppColors.danger, fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.accent,
+            foregroundColor: Colors.black,
+          ),
+          onPressed: _submit,
+          child: const Text('Change'),
         ),
       ],
     );

@@ -12,11 +12,13 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:my_cloud_app/screens/login_screen.dart';
 import 'package:my_cloud_app/services/api_service.dart';
+import 'support/fake_secure_storage.dart';
 
 const String _onlineBase = 'http://online.test';
 
@@ -25,6 +27,13 @@ const String _resetConfirmPath = '/api/v1/auth/password-reset/confirm';
 
 const String _resetConstantMessage =
     'If an account exists for that email, a reset code has been sent.';
+
+// Opaque 43-char base64url values, the shape jcloud_push_b1 and
+// PushNotificationPolicy.opaque require of a registration id and guard.
+final String _opaqueId = 'A' * 43;
+final String _opaqueGuard = 'B' * 43;
+
+const String _pushRegistrationKey = 'jcloud_push_registration_v1';
 
 Future<void> _pumpAuth(
   WidgetTester tester,
@@ -77,6 +86,14 @@ class _ScriptedClient extends http.BaseClient {
   int callsTo(String path) =>
       requests.where((http.Request r) => r.url.path == path).length;
 
+  Map<String, String> headersOf(String path) {
+    final request = requests.lastWhere(
+      (http.Request r) => r.url.path == path,
+    );
+
+    return request.headers;
+  }
+
   Map<String, dynamic> bodyOf(String path) {
     final request = requests.lastWhere(
       (http.Request r) => r.url.path == path,
@@ -122,6 +139,14 @@ Future<void> _tapLink(WidgetTester tester, String text) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  // The keystore is a native channel; the fake keeps every test in this
+  // file able to read and seed stored credentials without a device.
+  setUp(setUpSecureStorageMock);
+
+  // Empties the fake keystore so a proof seeded by an earlier test in
+  // this file cannot leak into a later one.
+  Future<void> resetKeystore() => const FlutterSecureStorage().deleteAll();
 
   testWidgets('all three screens pump at 360x800 without overflow',
       (WidgetTester tester) async {
@@ -334,5 +359,133 @@ void main() {
 
     expect(find.text('Enter a valid email address.'), findsOneWidget);
     expect(find.textContaining("isn't available yet"), findsNothing);
+  });
+
+  // ---------------------------------------------------------------
+  // STAGE6 Option A′ (phone half): a phone that still holds this
+  // account's live session proves it, and the server answers with the
+  // code in the app instead of leaving it to the mailbox.
+  // ---------------------------------------------------------------
+
+  testWidgets('a signed-in phone attaches its proof and shows the in-app '
+      'code', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    await resetKeystore();
+
+    await const FlutterSecureStorage().write(
+      key: 'online_auth_token',
+      value: 'access-token-abc',
+    );
+    await const FlutterSecureStorage().write(
+      key: 'phone_refresh_token',
+      value: 'refresh-token-xyz',
+    );
+    await const FlutterSecureStorage().write(
+      key: _pushRegistrationKey,
+      value: jsonEncode(<String, dynamic>{
+        'id': _opaqueId,
+        'guard': _opaqueGuard,
+        'confirmed': true,
+        'base': _onlineBase,
+        'owner': 7,
+      }),
+    );
+
+    final client = _ScriptedClient();
+    final originalOnline = ApiService.onlineBaseUrl;
+
+    ApiService.setBaseUrlsForTesting(online: _onlineBase);
+    ApiService.setHttpClientForTesting(client);
+
+    addTearDown(() {
+      ApiService.setHttpClientForTesting(http.Client());
+      ApiService.setBaseUrlsForTesting(online: originalOnline);
+    });
+
+    await _pumpAuth(tester, const Size(360, 800));
+
+    await _tapLink(tester, 'Forgot Password?');
+
+    await tester.enterText(
+      find.byType(TextField).first,
+      'owner@example.com',
+    );
+
+    // The server answers with the code only because this caller proved
+    // the same account's live phone session.
+    client.respondJson(202, <String, dynamic>{
+      'ok': true,
+      'message': _resetConstantMessage,
+      'reset_code': '42424',
+      'expires_in': 900,
+    });
+
+    await tester.tap(find.text('SEND CODE'));
+    await tester.pumpAndSettle();
+
+    // Every half of the proof travels, and the stored access token is
+    // the bearer the endpoint reads for the account match.
+    final body = client.bodyOf(_resetRequestPath);
+    expect(body['email'], 'owner@example.com');
+    expect(body['phone_refresh_token'], 'refresh-token-xyz');
+    expect(body['registration_id'], _opaqueId);
+    expect(body['guard'], _opaqueGuard);
+    expect(
+      client.headersOf(_resetRequestPath)['authorization'],
+      'Bearer access-token-abc',
+    );
+
+    // The code is filled in, and the screen says where it came from
+    // instead of promising an email that may never be configured.
+    expect(find.text('42424'), findsOneWidget);
+    expect(find.textContaining('in this app'), findsWidgets);
+    expect(find.textContaining('from your email'), findsNothing);
+  });
+
+  testWidgets('a reset request with no stored proof carries only the email',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    await resetKeystore();
+
+    final client = _ScriptedClient();
+    final originalOnline = ApiService.onlineBaseUrl;
+
+    ApiService.setBaseUrlsForTesting(online: _onlineBase);
+    ApiService.setHttpClientForTesting(client);
+
+    addTearDown(() {
+      ApiService.setHttpClientForTesting(http.Client());
+      ApiService.setBaseUrlsForTesting(online: originalOnline);
+    });
+
+    await _pumpAuth(tester, const Size(360, 800));
+
+    await _tapLink(tester, 'Forgot Password?');
+
+    await tester.enterText(
+      find.byType(TextField).first,
+      'owner@example.com',
+    );
+
+    client.respondJson(202, <String, dynamic>{
+      'ok': true,
+      'message': _resetConstantMessage,
+    });
+
+    await tester.tap(find.text('SEND CODE'));
+    await tester.pumpAndSettle();
+
+    // Signed out: nothing to prove, so nothing is claimed. The proof
+    // fields and the bearer are both absent, and the request stays
+    // exactly the unauthenticated one the endpoint was built for.
+    final headers = client.headersOf(_resetRequestPath);
+    expect(headers.containsKey('authorization'), isFalse);
+    expect(client.bodyOf(_resetRequestPath).keys.toSet(), <String>{'email'});
+
+    // The email copy is untouched for this caller.
+    expect(find.textContaining('from your email'), findsOneWidget);
+    expect(find.textContaining('in this app'), findsNothing);
   });
 }

@@ -73,6 +73,12 @@ class _LoginScreenState extends State<LoginScreen> {
   /// instead of the form so a consumed code cannot be replayed.
   bool _resetComplete = false;
 
+  /// True when the server handed the code back in the request response
+  /// (STAGE6 Option A′: this phone proved the account's live session,
+  /// so the code did not need the mailbox). Keeps the screen's wording
+  /// honest about where the code came from.
+  bool _resetCodeDeliveredInApp = false;
+
   @override
   void initState() {
     super.initState();
@@ -120,6 +126,7 @@ class _LoginScreenState extends State<LoginScreen> {
     _resetStep = ResetStep.email;
     _resetStatusMessage = null;
     _resetComplete = false;
+    _resetCodeDeliveredInApp = false;
     _resetCodeCtrl.clear();
     _resetNewPasswordCtrl.clear();
   }
@@ -262,7 +269,11 @@ class _LoginScreenState extends State<LoginScreen> {
       if (result.success) {
         _resetStep = ResetStep.code;
         _resetStatusMessage = result.message;
-        _resetCodeCtrl.clear();
+        // A returned code travels in the app, so it is filled in for the
+        // user instead of asked for; without one the field stays empty
+        // and the emailed-code rule applies.
+        _resetCodeDeliveredInApp = result.resetCode != null;
+        _resetCodeCtrl.text = result.resetCode ?? '';
         _resetNewPasswordCtrl.clear();
       } else {
         _resetStep = ResetStep.email;
@@ -485,6 +496,7 @@ class _LoginScreenState extends State<LoginScreen> {
           errorMessage: _errorMessage,
           statusMessage: _resetStatusMessage,
           resetComplete: _resetComplete,
+          codeDeliveredInApp: _resetCodeDeliveredInApp,
           onSendCode: _sendResetCode,
           onConfirmCode: _confirmResetCode,
           onUseDifferentEmail: () => setState(_resetResetFlow),

@@ -40,6 +40,7 @@ class ForgotPasswordScreen extends StatefulWidget {
     required this.errorMessage,
     required this.statusMessage,
     required this.resetComplete,
+    required this.codeDeliveredInApp,
     required this.onSendCode,
     required this.onConfirmCode,
     required this.onUseDifferentEmail,
@@ -65,6 +66,12 @@ class ForgotPasswordScreen extends StatefulWidget {
   /// True once confirm succeeded. Shows the done panel instead of the
   /// form so a second tap cannot spend a consumed code.
   final bool resetComplete;
+
+  /// True when the server returned the code in its own answer (STAGE6
+  /// Option A′): this phone proved the account's live session, so the
+  /// code exists here rather than in a mailbox. Presentation only -
+  /// every claim about the account still comes from the server.
+  final bool codeDeliveredInApp;
 
   final VoidCallback onSendCode;
   final VoidCallback onConfirmCode;
@@ -108,8 +115,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
               const SizedBox(height: AppSpacing.sm),
               Text(
                 widget.step == ResetStep.code
-                    ? 'Enter the 5-digit code from your email and choose '
-                        'a new password.'
+                    ? (widget.codeDeliveredInApp
+                        ? 'Enter the 5-digit code we sent you in this '
+                            'app, then choose a new password.'
+                        : 'Enter the 5-digit code from your email and '
+                            'choose a new password.')
                     : "Enter your email and we'll send you a "
                         '5-digit verification code.',
                 textAlign: TextAlign.center,
@@ -127,6 +137,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 _ResetInfoPanel(
                   message: widget.statusMessage!,
                   done: widget.resetComplete,
+                  inApp: widget.codeDeliveredInApp,
                   icon: widget.resetComplete
                       ? LucideIcons.circleCheck
                       : LucideIcons.keyRound,
@@ -241,11 +252,16 @@ class _ResetInfoPanel extends StatelessWidget {
   const _ResetInfoPanel({
     required this.message,
     required this.done,
+    required this.inApp,
     required this.icon,
   });
 
   final String message;
   final bool done;
+
+  /// True when the code arrived in this app, which changes only the
+  /// wording - never what the panel claims to know.
+  final bool inApp;
   final IconData icon;
 
   @override
@@ -273,8 +289,10 @@ class _ResetInfoPanel extends StatelessWidget {
               ),
               const SizedBox(width: AppSpacing.sm),
               Expanded(
-                child: Text(
-                  done ? 'Password updated' : 'Code requested',
+                child:                Text(
+                  done
+                      ? 'Password updated'
+                      : (inApp ? 'Code delivered in this app' : 'Code requested'),
                   style: textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
