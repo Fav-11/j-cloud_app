@@ -169,9 +169,8 @@ void main() {
     );
 
     // Signed-in account navigation remains available: every destination is
-    // in the capsule bar (icon-only, so it is found by its tooltip and
-    // semantics label rather than visible text), and Settings opens the
-    // real SettingsTab.
+    // in the capsule bar (an icon above a visible label), and Settings
+    // opens the real SettingsTab.
     expect(find.byKey(const ValueKey('root_nav_Home')), findsOneWidget);
     expect(find.byKey(const ValueKey('root_nav_Files')), findsOneWidget);
     expect(find.byKey(const ValueKey('root_nav_Transfers')), findsOneWidget);
@@ -184,8 +183,14 @@ void main() {
 
     expect(find.byType(SettingsTab), findsOneWidget,
         reason: 'the signed-in account tab must still open offline');
-    expect(find.text('Settings'), findsOneWidget,
-        reason: 'the Settings app bar is present (the nav label is not drawn)');
+    expect(
+      find.descendant(
+        of: find.byType(SettingsTab),
+        matching: find.text('Settings'),
+      ),
+      findsOneWidget,
+      reason: 'the Settings app bar is present',
+    );
     expect(tester.takeException(), isNull);
   });
 

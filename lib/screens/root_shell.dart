@@ -1,5 +1,6 @@
 // root_shell.dart
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -310,11 +311,8 @@ class _KeepAlivePageState extends State<_KeepAlivePage>
   }
 }
 
-/// A root-shell navigation destination.
-///
-/// The label is never drawn. It exists only so the button carries a
-/// [Tooltip] and a semantics label, which is how an icon-only control
-/// stays reachable by screen readers and by hover.
+/// The navigation destination shown on the capsule: an icon above a
+/// visible text label, exactly as the redesigned bar renders it.
 class _NavDestination {
   const _NavDestination(this.icon, this.label);
 
@@ -328,8 +326,10 @@ class _NavDestination {
 /// destinations, their order and the tap plumbing are unchanged
 /// (Home -> Files -> Transfers -> Settings, all routed through
 /// `RootShell._selectTab`); only the presentation is new: a dark,
-/// fully rounded capsule that floats above the page content instead
-/// of a full-width bar.
+/// fully rounded capsule that floats above the page content.
+/// Each destination is an equal-width cell with a line icon
+/// above a visible label; the selected destination is wrapped in a
+/// solid accent-filled stadium with onAccent glyphs.
 ///
 /// It still occupies the Scaffold's `bottomNavigationBar` slot and is
 /// wrapped in [SafeArea], so the scaffold shrinks the page area to
@@ -344,8 +344,9 @@ class _FloatingNavCapsule extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onSelect;
 
-  /// Horizontally between two circular buttons.
-  static const double _gap = 10;
+  /// Widest the capsule is allowed to grow on tablets/desktop, so it
+  /// stays a floating pill instead of stretching edge-to-edge.
+  static const double _maxCapsuleWidth = 560;
 
   static const List<_NavDestination> _destinations = <_NavDestination>[
     // A house for Home, not the reference's Cards square.
@@ -358,13 +359,18 @@ class _FloatingNavCapsule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    // Phones narrower than ~360dp lose horizontal breathing room so the
+    // labels and tap targets still fit; wider screens keep the standard
+    // margin.
+    final horizontalMargin = screenWidth < 360 ? AppSpacing.sm : AppSpacing.lg;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppSpacing.lg,
+        padding: EdgeInsets.fromLTRB(
+          horizontalMargin,
           AppSpacing.sm,
-          AppSpacing.lg,
+          horizontalMargin,
           AppSpacing.md,
         ),
         // The capsule must shrink-wrap itself vertically. A Center would
@@ -381,29 +387,38 @@ class _FloatingNavCapsule extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Container(
-              // 8 dp capsule padding all around.
-              padding: const EdgeInsets.all(AppSpacing.sm),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(AppRadius.full),
-                border: Border.all(color: AppColors.divider),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (int i = 0; i < _destinations.length; i++) ...[
-                    if (i > 0) const SizedBox(width: _gap),
-                    _FloatingNavItem(
-                      key: ValueKey('root_nav_${_destinations[i].label}'),
-                      icon: _destinations[i].icon,
-                      label: _destinations[i].label,
-                      selected: i == currentIndex,
-                      onTap: () => onSelect(i),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final capsuleWidth =
+                    math.min(constraints.maxWidth, _maxCapsuleWidth);
+                return SizedBox(
+                  width: capsuleWidth,
+                  child: Container(
+                    // 6 dp capsule padding all around.
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(AppRadius.full),
+                      border: Border.all(color: AppColors.divider),
                     ),
-                  ],
-                ],
-              ),
+                    child: Row(
+                      children: [
+                        for (int i = 0; i < _destinations.length; i++)
+                          Expanded(
+                            child: _FloatingNavItem(
+                              key: ValueKey(
+                                  'root_nav_${_destinations[i].label}'),
+                              icon: _destinations[i].icon,
+                              label: _destinations[i].label,
+                              selected: i == currentIndex,
+                              onTap: () => onSelect(i),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ],
         ),
@@ -412,8 +427,15 @@ class _FloatingNavCapsule extends StatelessWidget {
   }
 }
 
-/// One circular, icon-only button inside [_FloatingNavCapsule].
-class _FloatingNavItem extends StatelessWidget {
+/// One equal-width destination cell inside [_FloatingNavCapsule].
+///
+/// Icon above a visible label; the selected cell is wrapped in a
+/// solid accent-filled stadium with onAccent glyphs, the unselected
+/// ones are transparent with [AppColors.textSecondary] glyphs. The
+/// selection is conveyed by fill, shape and font weight - not colour
+/// alone. Focus draws a 2 dp accent ring (the pill always reserves
+/// that ring, so focusing never shifts the layout).
+class _FloatingNavItem extends StatefulWidget {
   const _FloatingNavItem({
     super.key,
     required this.icon,
@@ -427,80 +449,150 @@ class _FloatingNavItem extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
-  /// 52-56 dp target: thumb friendly, and small enough that four of
-  /// them plus the capsule padding stay a pill rather than a bar.
-  static const double _buttonSize = 54;
+  /// Minimum tap-target height for each destination.
+  static const double _itemHeight = 56;
 
-  /// 22-24 dp icons.
-  static const double _iconSize = 23;
+  /// Focus ring width. Reserved in the layout even when unfocused.
+  static const double _ringWidth = 2;
+
+  /// 19-22 dp icons.
+  static const double _iconSize = 21;
+
+  @override
+  State<_FloatingNavItem> createState() => _FloatingNavItemState();
+}
+
+class _FloatingNavItemState extends State<_FloatingNavItem> {
+  final FocusNode _focusNode = FocusNode();
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Stable identity for keyboard traversal and tests. This Flutter
+    // version's FocusableActionDetector has no debugLabel parameter, so
+    // the node is named directly.
+    _focusNode.debugLabel = 'root_nav_${widget.label}';
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     // Selection colour/wash still settles in; only the glow halo is gone.
     final Duration settle =
         AppMotion.disabledIn(context) ? Duration.zero : AppMotion.normal;
+    final selected = widget.selected;
+    final foreground = selected ? AppColors.onAccent : AppColors.textSecondary;
 
     return Tooltip(
-      // Labels must not be drawn; they are still spoken and shown on
-      // hover / long press.
-      message: label,
+      // Hover / long-press affordance; the visible label makes this
+      // redundant for sighted users but harmless to keep.
+      message: widget.label,
       child: Semantics(
-        label: label,
+        label: widget.label,
         selected: selected,
         button: true,
         child: PressableScale(
           enabled: !AppMotion.disabledIn(context),
-          child: GestureDetector(
-            onTap: onTap,
-            // The circle's own background can be fully transparent, so
-            // hit-test the whole button area rather than only painted
-            // parts.
-            behavior: HitTestBehavior.opaque,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                // No glow halo behind the selected button. The
-                // translucent wash and brighter outline below already
-                // mark the selection, and the halo read as a smudge
-                // around the capsule.
-                AnimatedContainer(
-                  duration: settle,
-                  curve: AppMotion.arrive,
-                  width: _buttonSize,
-                  height: _buttonSize,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    // Selected: an opaque raised chip. Unselected:
-                    // nothing at all. Both are flat colours - no
-                    // translucent gold wash and no blurred halo, which
-                    // is what read as a glow around the capsule.
-                    color:
-                        selected ? AppColors.surfaceLight : Colors.transparent,
-                    // Selected: solid accent outline. Unselected: a
-                    // muted grey outline.
-                    border: Border.all(
-                      color:
-                          selected ? AppColors.accent : AppColors.textTertiary,
-                      width: selected ? 1.4 : 1,
-                    ),
-                  ),
-                  child: Center(
-                    child: IconTheme(
-                      data: IconThemeData(
-                        size: _iconSize,
-                        color: selected
-                            ? AppColors.accent
-                            : AppColors.textSecondary,
-                      ),
-                      // NavBounceIcon stays render-transparent: it takes
-                      // its colour and size from the IconTheme above and
-                      // adds the settle-on-select pop, which it holds
-                      // back entirely under reduced motion.
-                      child: NavBounceIcon(icon: icon, selected: selected),
-                    ),
+          // Fills the equal-width cell assigned by the surrounding Row;
+          // tap area is the full cell (well over 48x48 dp), not just the
+          // painted pill.
+          child: FocusableActionDetector(
+            focusNode: _focusNode,
+            mouseCursor: SystemMouseCursors.click,
+            // The ring tracks focus itself. onShowFocusHighlight is
+            // suppressed while the interaction mode is "touch", which
+            // would hide the ring from switch access, screen readers
+            // and programmatic focus; the ring must show whenever the
+            // item actually has focus.
+            onFocusChange: (focused) {
+              if (!mounted) return;
+              setState(() => _focused = focused);
+            },
+            onShowHoverHighlight: (_) {},
+            actions: <Type, Action<Intent>>{
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) {
+                  widget.onTap();
+                  return null;
+                },
+              ),
+              ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+                onInvoke: (_) {
+                  widget.onTap();
+                  return null;
+                },
+              ),
+            },
+            child: GestureDetector(
+              onTap: widget.onTap,
+              // The unselected capsule is fully transparent, so
+              // hit-test the whole cell rather than only painted parts.
+              behavior: HitTestBehavior.opaque,
+              child: AnimatedContainer(
+                duration: settle,
+                curve: AppMotion.arrive,
+                height: _FloatingNavItem._itemHeight,
+                padding: const EdgeInsets.all(_FloatingNavItem._ringWidth),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.full),
+                  border: Border.all(
+                    color: _focused ? AppColors.accent : Colors.transparent,
+                    width: _FloatingNavItem._ringWidth,
                   ),
                 ),
-              ],
+                child: AnimatedContainer(
+                  duration: settle,
+                  curve: AppMotion.arrive,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    // Selected: the stadium pill. Unselected: nothing.
+                    color: selected ? AppColors.accent : Colors.transparent,
+                    borderRadius: BorderRadius.circular(AppRadius.full),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      IconTheme(
+                        data: IconThemeData(size: _FloatingNavItem._iconSize, color: foreground),
+                        // NavBounceIcon stays render-transparent: it takes
+                        // its colour and size from the IconTheme above and
+                        // adds the settle-on-select pop, which it holds
+                        // back entirely under reduced motion.
+                        child: NavBounceIcon(
+                          icon: widget.icon,
+                          selected: widget.selected,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      // The Semantics node above already announces the
+                      // label; excluding the painted text keeps a single
+                      // node instead of a merged "Home\nHome" label.
+                      ExcludeSemantics(
+                        child: Text(
+                          widget.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            height: 1.25,
+                            color: foreground,
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w500,
+                            letterSpacing: 0.1,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
         ),

@@ -13,13 +13,19 @@ class AppSpacing {
 }
 
 /// Total height of the floating bottom navigation capsule.
+///
 /// Used as extra bottom padding on scrollable content so the last
 /// item is not obscured by the capsule when scrolled to the end.
-/// Derived from: SafeArea bottom (12) + Container padding 8*2 (16) +
-/// button height (54) + border 1*2 (2) ≈ 84dp.
+///
+/// Re-measured from `_FloatingNavCapsule` in `root_shell.dart`, whose
+/// items carry an icon above a visible label:
+/// SafeArea bottom (nominal 12) + bar padding 4 top / 8 bottom (12) +
+/// capsule border 1*2 (2) + capsule padding 6*2 (12) + item ring and
+/// gap 2+2 on both sides (8) + pill padding 6*2 (12) + icon 22 +
+/// gap 3 + label line 11*1.2 (13.2) ≈ 96dp.
 class AppTokens {
   AppTokens._();
-  static const double floatingCapsuleHeight = 84.0;
+  static const double floatingCapsuleHeight = 96.0;
 }
 
 // Corner-radius scale. Unchanged.
