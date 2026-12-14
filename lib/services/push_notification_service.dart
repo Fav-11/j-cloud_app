@@ -16,8 +16,11 @@ import '../models/push_notification_policy.dart';
 import 'api_service.dart';
 import 'notification_service.dart';
 import 'online_service.dart';
+import 'reset_phone_proof.dart';
 
-const _pushKey = 'jcloud_push_registration_v1';
+// One source of truth for where the registration lives: the password-
+// reset proof (STAGE6 Option A′) reads the very same key.
+const _pushKey = pushRegistrationStorageKey;
 const _pushOptIn = 'jcloud_push_enabled_v1';
 const _pushBarrier = 'jcloud_push_local_barrier_v1';
 const _pushNoticeId = 50001;

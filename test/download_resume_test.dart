@@ -52,6 +52,7 @@ void main() {
   tearDown(() async {
     ApiService.resolveActiveUrlForTesting = null;
     ApiService.setBaseUrlForTesting(null);
+    ApiService.downloadStallTimeout = const Duration(seconds: 45);
     await server.close(force: true);
     await tempDir.delete(recursive: true);
   });
@@ -265,21 +266,47 @@ void main() {
     expect(seenTokens[2], 'tok-2', reason: 'must send the rotated token');
   });
 
-  test('attempt cap: a server that always drops mid-body fails after 5 attempts',
+  test('progress resets the budget: repeated mid-body drops still finish',
       () async {
-    ApiFailure? failure;
+    // 20 KB per attempt over a 200 KB body needs 11 sessions. The old
+    // flat cap of 5 attempts could never finish a file this size.
+    payload = List<int>.generate(200 * 1024 + 517, (i) => i % 251);
+    const step = 20000;
 
     handler = (req) async {
       final range = req.headers.value(HttpHeaders.rangeHeader);
       if (range == null) {
-        await respondDrop(req, 20000, token: 'tok-1');
+        await respondDrop(req, step, token: 'tok-1');
       } else {
         final start = startOf(range);
-        final serveUntil = start + 20000 > payload.length - 1
-            ? payload.length - 1
-            : start + 20000;
+        final serveUntil =
+            start + step > payload.length ? payload.length : start + step;
         await respond206Drop(req, start, serveUntil, token: 'tok-2');
       }
+    };
+
+    final savePath = '${tempDir.path}/file.bin';
+    final file = await ApiService.downloadFileStreamed(
+      filePath: '/laptop/file.bin',
+      savePath: savePath,
+    );
+
+    expect(file, isNotNull);
+    expect(await file!.readAsBytes(), payload);
+    expect(requests.length, greaterThan(5),
+        reason: 'an attempt that advanced the offset must not be charged');
+    expect(seenRanges.sublist(1), everyElement(startsWith('bytes=')));
+  });
+
+  test('no-progress cap: a server that never advances the offset stops after 5 attempts',
+      () async {
+    ApiFailure? failure;
+
+    // Every response is a 200 that ignores Range and dies before any
+    // byte reaches the client, so no attempt advances the offset and
+    // five consecutive attempts exhaust the budget.
+    handler = (req) async {
+      await respondDrop(req, 1, token: 'tok-1');
     };
 
     final savePath = '${tempDir.path}/file.bin';
@@ -291,8 +318,40 @@ void main() {
 
     expect(file, isNull);
     expect(failure, isNotNull);
-    expect(requests.length, 5, reason: '1 fresh + 4 continuations');
-    expect(seenRanges.sublist(1), everyElement(startsWith('bytes=')));
+    expect(requests.length, 5,
+        reason: 'five consecutive attempts with no progress exhaust it');
+  });
+
+  test('a stalled body is abandoned and resumed instead of hanging', () async {
+    ApiService.downloadStallTimeout = const Duration(milliseconds: 250);
+    const dropAt = 20000;
+
+    handler = (req) async {
+      final range = req.headers.value(HttpHeaders.rangeHeader);
+      if (range == null) {
+        final res = req.response;
+        res.statusCode = 200;
+        res.headers.set(HttpHeaders.contentLengthHeader, payload.length);
+        res.headers.set('x-jcloud-download-token', 'tok-1');
+        res.add(payload.sublist(0, dropAt));
+        await res.flush();
+        // Never close and never send the rest: a half-open relay leg.
+        await Future<void>.delayed(const Duration(seconds: 5));
+      } else {
+        await respond206(req, startOf(range), token: 'tok-2');
+      }
+    };
+
+    final savePath = '${tempDir.path}/file.bin';
+    final file = await ApiService.downloadFileStreamed(
+      filePath: '/laptop/file.bin',
+      savePath: savePath,
+    );
+
+    expect(file, isNotNull);
+    expect(await file!.readAsBytes(), payload);
+    expect(requests.length, 2);
+    expect(seenRanges[1], 'bytes=$dropAt-');
   });
 
   test('a plain refusal (404) fails once without any retry', () async {

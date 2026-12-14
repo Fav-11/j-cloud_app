@@ -21,6 +21,7 @@ import 'laptop_trust.dart';
 import 'http_pool.dart';
 import 'pairing_recovery.dart';
 import 'phone_device_identity.dart';
+import 'reset_phone_proof.dart';
 import 'paired_laptop_device_id.dart';
 import 'relay_e2e.dart';
 import 'relay_service.dart';
@@ -120,10 +121,17 @@ class PasswordResetResult {
   /// Why the request failed, when it did.
   final FailureKind? failureKind;
 
+  /// The one-time code the server echoed back, when this phone proved
+  /// the account's live session (STAGE6 Option A′) and the server
+  /// therefore delivered it here instead of by email. Null means the
+  /// email is the only place it exists, so the caller must ask for it.
+  final String? resetCode;
+
   const PasswordResetResult({
     required this.success,
     required this.message,
     this.failureKind,
+    this.resetCode,
   });
 }
 
@@ -270,6 +278,12 @@ class ApiService {
   static int _tunnelE2EEpoch = 0;
   static String? _tunnelE2eHost;
 
+  // One GCM cipher per tunnel key, reused across requests. A fresh
+  // cipher+engine for every control request was the same class of cost the
+  // relay mux removed; the bodies here are small, but a folder page is not.
+  static RelayE2eCipher? _tunnelCipher;
+  static Uint8List? _tunnelCipherKey;
+
   static const List<String> _tunnelE2ePrefixes = <String>[
     '/api/v1/files/browse',
     '/api/v1/files/rename',
@@ -286,6 +300,37 @@ class ApiService {
 
   static bool _isTunnelE2ePath(String path) =>
       _tunnelE2ePrefixes.any(path.startsWith);
+
+  /// The reusable tunnel cipher for [key], created once per key. Wire
+  /// format is unchanged; only the allocation is removed.
+  static RelayE2eCipher _tunnelCipherFor(Uint8List key) {
+    final cached = _tunnelCipher;
+    final cachedKey = _tunnelCipherKey;
+
+    if (cached != null &&
+        cachedKey != null &&
+        cachedKey.length == key.length &&
+        _sameBytes(cachedKey, key)) {
+      return cached;
+    }
+
+    final cipher = RelayE2eCipher.forKey(key);
+
+    _tunnelCipher = cipher;
+    _tunnelCipherKey = Uint8List.fromList(key);
+
+    return cipher;
+  }
+
+  static bool _sameBytes(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+
+    return true;
+  }
 
   /// Test seam: point _baseUrl at a local test server.
   @visibleForTesting
@@ -393,6 +438,12 @@ class ApiService {
     lastOnlineCheck = 'ok';
     onlineUnreachable.value = false;
     connectionRestored.value = false;
+
+    // P0-2: the evidence belonged to the session being cleared, and a
+    // stale "reconnecting" would outlive the sign-out.
+    reconnecting.value = false;
+    _lastLaptopPayloadAt = null;
+    _laptopTransfersInFlight = 0;
 
     _subscriptionPlan = 'Locked';
     _subscriptionStatus = 'inactive';
@@ -657,6 +708,105 @@ class ApiService {
   /// shows the "service unreachable" banner while this is true.
   static final ValueNotifier<bool> onlineUnreachable =
       ValueNotifier<bool>(false);
+
+  /// P0-2: true while a health probe has failed but the laptop is still
+  /// demonstrably alive, so the app re-checks instead of declaring it
+  /// gone. Mutually exclusive with [isOffline] by construction: the
+  /// offline verdict clears this flag.
+  static final ValueNotifier<bool> reconnecting = ValueNotifier<bool>(false);
+
+  /// How long a payload from the laptop keeps counting as proof of life.
+  ///
+  /// Sized well above the widest probe budget ([healthProbeTimeout]) so a
+  /// single busy-link probe can never expire the evidence it is allowed
+  /// to rely on.
+  static const Duration livenessEvidenceWindow = Duration(seconds: 30);
+
+  /// Probe budget while bytes are in flight: a busy link answers the
+  /// health request late, not never.
+  static const Duration _busyProbeTimeout = Duration(seconds: 12);
+
+  /// The probe budget used by the periodic verifier.
+  static const Duration _idleProbeTimeout = Duration(seconds: 3);
+
+  /// When the laptop last sent anything we accepted as an answer.
+  static DateTime? _lastLaptopPayloadAt;
+
+  /// Transfers currently reading from or writing to the laptop.
+  static int _laptopTransfersInFlight = 0;
+
+  /// True when the laptop answered within [livenessEvidenceWindow].
+  ///
+  /// A health probe is one question; bytes actually arriving is a
+  /// stronger answer to the same question. This is the only reason the
+  /// app is allowed to withhold an offline verdict from a failed probe.
+  static bool get hasFreshLaptopEvidence {
+    final at = _lastLaptopPayloadAt;
+    if (at == null) return false;
+    return DateTime.now().difference(at) < livenessEvidenceWindow;
+  }
+
+  /// True when a failed probe must not be turned into "laptop offline".
+  static bool get shouldHoldOffOfflineVerdict => hasFreshLaptopEvidence;
+
+  /// True while a download or upload against the laptop is running.
+  static bool get hasActiveLaptopTransfer => _laptopTransfersInFlight > 0;
+
+  /// How long the next health probe may take.
+  static Duration get healthProbeTimeout =>
+      hasActiveLaptopTransfer ? _busyProbeTimeout : _idleProbeTimeout;
+
+  /// How long a laptop DATA request (a folder listing, a browse page, a
+  /// recents page, storage/system info) may take.
+  ///
+  /// Same policy as [healthProbeTimeout]: while bytes are in flight the
+  /// 15 s idle budget that is right for an unloaded link turns a relay
+  /// transfer behind bulk DATA into "unreachable" for a read that is
+  /// merely queued. A dead laptop still fails inside the idle budget,
+  /// because the wide budget only applies while a transfer is running.
+  static Duration get dataRequestTimeout =>
+      hasActiveLaptopTransfer ? _busyDataRequestTimeout : _idleDataRequestTimeout;
+
+  /// Data-request budget while bytes are in flight. Measured worst-case
+  /// relay delivery for a small request behind a running transfer was
+  /// ~37 s (RELAY_TRANSFER_UI_LATENCY_FINDINGS.md §2), so 45 s leaves
+  /// margin for the same queue depth on a bigger file.
+  static const Duration _busyDataRequestTimeout = Duration(seconds: 45);
+
+  /// Data-request budget on an idle link.
+  static const Duration _idleDataRequestTimeout = Duration(seconds: 15);
+
+  /// Records that the laptop just answered. Clears [reconnecting]: proof
+  /// of life is exactly what that state was waiting for.
+  static void noteLaptopPayload() {
+    _lastLaptopPayloadAt = DateTime.now();
+    if (reconnecting.value) reconnecting.value = false;
+  }
+
+  /// Marks the start of a laptop transfer (widens [healthProbeTimeout]).
+  static void beginLaptopTransfer() {
+    _laptopTransfersInFlight++;
+  }
+
+  /// Marks the end of a laptop transfer. Never goes negative, so a
+  /// mismatched end cannot leave the probe budget permanently widened.
+  static void endLaptopTransfer() {
+    if (_laptopTransfersInFlight > 0) _laptopTransfersInFlight--;
+  }
+
+  @visibleForTesting
+  static void setLaptopEvidenceForTesting({
+    DateTime? lastPayloadAt,
+    int transfersInFlight = 0,
+  }) {
+    _lastLaptopPayloadAt = lastPayloadAt;
+    _laptopTransfersInFlight = transfersInFlight < 0 ? 0 : transfersInFlight;
+  }
+
+  @visibleForTesting
+  static void setConnectionModeForTesting(String mode) {
+    _connectionMode = mode;
+  }
 
   /// Set when the last refresh failed because the online service
   /// could not be reached, rather than because it refused.
@@ -1109,7 +1259,66 @@ class ApiService {
   // REMOTE ADDRESS
   // ------------------------------------------------------------
 
-  static Future<String?> _fetchRemoteAddress() async {
+  /// True when this phone holds a laptop pairing credential.
+  ///
+  /// Remote transports (relay and Quick Tunnel) are refused without it: a
+  /// signed-in account alone must never open a connection to the laptop.
+  /// The laptop session token is the credential the laptop itself enforces
+  /// (`require_auth`), and [init] already uses the TLS pin to decide whether
+  /// a saved LAN address survives; requiring the pin here as well would strand
+  /// a phone whose token survived but whose pin did not.
+  static bool get _remoteTransportAllowed =>
+      _localToken != null && _localToken!.isNotEmpty;
+
+  /// Relay candidate for remote access: opens or reuses a relay session and
+  /// returns its local proxy base URL, or null when relay is not possible.
+  ///
+  /// It deliberately makes no health decision; the resolver probes the URL
+  /// so a dead relay can fall through to the Quick Tunnel.
+  static Future<String?> _relayRemoteAddress() async {
+    if (!_remoteTransportAllowed) {
+      AppLog.w(
+        'ApiService',
+        'No paired laptop; remote access is not available.',
+      );
+
+      return null;
+    }
+
+    try {
+      final relayUrl = await RelayService.ensureRelayBaseUrl();
+
+      if (relayUrl == null || relayUrl.isEmpty) return null;
+
+      AppLog.i('ApiService', 'Relay tunnel established -> $relayUrl');
+
+      // Relay traffic is already encrypted end to end at the mux
+      // layer; do not apply or expect HTTP E2E there.
+      _clearTunnelE2eKey();
+
+      return relayUrl;
+    } catch (e) {
+      AppLog.w('ApiService', 'Relay candidate failed (${e.runtimeType})');
+
+      return null;
+    }
+  }
+
+  /// Quick Tunnel candidate: the laptop's Cloudflare tunnel URL.
+  ///
+  /// The URL and the tunnel E2E key come from the SAME device row, over the
+  /// account-authenticated online channel, so a key can never be paired with
+  /// another laptop's host. No relay session is attempted here.
+  static Future<String?> _fetchTunnelAddress() async {
+    if (!_remoteTransportAllowed) {
+      AppLog.w(
+        'ApiService',
+        'No paired laptop; remote access is not available.',
+      );
+
+      return null;
+    }
+
     try {
       if (_onlineToken == null || _onlineToken!.isEmpty) {
         AppLog.w(
@@ -1155,30 +1364,6 @@ class ApiService {
 
         return null;
       }
-
-      // -----------------------------------------------------------
-      // R-15 RELAY PRIMARY: try the relay first (Premium-gated by
-      // the backend). This opens a relay session and returns a local
-      // proxy base URL backed by the tunnel.
-      // -----------------------------------------------------------
-
-      final relayUrl = await RelayService.ensureRelayBaseUrl();
-
-      if (relayUrl != null && relayUrl.isNotEmpty) {
-        AppLog.i('ApiService', 'Relay tunnel established -> $relayUrl');
-
-        // Relay traffic is already encrypted end to end at the mux
-        // layer; do not apply or expect HTTP E2E there.
-        _clearTunnelE2eKey();
-
-        return relayUrl;
-      }
-
-      AppLog.w('ApiService', 'Relay unavailable, trying tunnel as fallback.');
-
-      // -----------------------------------------------------------
-      // TUNNEL FALLBACK: if relay fails, check for a tunnel URL.
-      // -----------------------------------------------------------
 
       for (final device in devices) {
         final tunnelUrl = device['tunnel_url'];
@@ -1229,6 +1414,8 @@ class ApiService {
     _tunnelE2EKey = null;
     _tunnelE2EEpoch = 0;
     _tunnelE2eHost = null;
+    _tunnelCipher = null;
+    _tunnelCipherKey = null;
   }
 
   /// Re-read the laptop's tunnel key from the online backend.
@@ -1444,7 +1631,10 @@ class ApiService {
   static Future<bool> quickReachabilityProbe() async {
     if (_connectionMode == 'offline') return false;
 
-    return _checkHealth(_baseUrl);
+    // P0-2: the probe budget follows the load on the link. During a
+    // transfer the same 3 s budget that is right for an idle session
+    // turns into "the laptop is gone" for a link that is merely busy.
+    return _checkHealth(_baseUrl, timeout: healthProbeTimeout);
   }
 
   /// Probe the saved laptop LAN address for recovery.
@@ -1856,6 +2046,9 @@ class ApiService {
           // F5: an offline phone just reconnected to the saved address.
           if (wasOffline) connectionRestored.value = true;
 
+          // P0-2: the laptop answered, so any "reconnecting" has ended.
+          reconnecting.value = false;
+
           AppLog.i('ApiService', 'Local connection succeeded.');
 
           AppLog.d('ApiService', 'Base URL -> $_baseUrl');
@@ -1919,6 +2112,9 @@ class ApiService {
           // F5: an offline phone just found the laptop - tell the tabs.
           if (wasOffline) connectionRestored.value = true;
 
+          // P0-2: the laptop answered, so any "reconnecting" has ended.
+          reconnecting.value = false;
+
           AppLog.i('ApiService', 'Laptop found on LAN.');
 
           AppLog.d('ApiService', 'Base URL -> $_baseUrl');
@@ -1932,6 +2128,24 @@ class ApiService {
       // ----------------------------------------------------------
       // 3. REMOTE ACCESS
       // ----------------------------------------------------------
+
+      // A signed-in account alone must not reach the laptop. Both remote
+      // transports need this phone's laptop pairing; checking here (not in
+      // the connection screen) also covers the retry timer and the resume
+      // hook, which resolve without any UI in front of them.
+      if (!_remoteTransportAllowed) {
+        AppLog.i(
+          'ApiService',
+          'No paired laptop; staying offline instead of opening a remote '
+          'transport.',
+        );
+
+        _connectionMode = 'offline';
+        reconnecting.value = false;
+        connectionRestored.value = false;
+
+        return false;
+      }
 
       // Refresh subscription BEFORE deciding on remote access.
       // The remote branch gates on the plan, so a stale cached plan
@@ -1957,12 +2171,47 @@ class ApiService {
 
       AppLog.d('ApiService', 'Trying remote laptop connection…');
 
-      final remoteUrl = await _fetchRemoteAddress();
+      // Priority: relay first, then the laptop's Quick Tunnel. Each
+      // candidate is probed before the next is considered, so a relay URL
+      // that no longer answers falls through instead of stranding remote
+      // access in "offline".
+      final relayUrl = await _relayRemoteAddress();
+
+      String? remoteUrl;
+
+      if (relayUrl != null) {
+        if (await _checkHealth(relayUrl)) {
+          remoteUrl = relayUrl;
+        } else {
+          AppLog.w('ApiService', 'Relay did not answer; trying Quick Tunnel.');
+        }
+      } else {
+        AppLog.d('ApiService', 'Relay unavailable; trying Quick Tunnel.');
+      }
+
+      // Switching transport while bytes are in flight is exactly what a
+      // dropped transfer looks like, so the tunnel candidate is only tried
+      // when nothing is moving.
+      if (remoteUrl == null && !hasActiveLaptopTransfer) {
+        final tunnelUrl = await _fetchTunnelAddress();
+
+        if (tunnelUrl != null) {
+          if (await _checkHealth(tunnelUrl)) {
+            remoteUrl = tunnelUrl;
+          } else {
+            AppLog.w('ApiService', 'Quick Tunnel did not answer.');
+          }
+        }
+      }
 
       if (remoteUrl != null) {
+        _baseUrl = remoteUrl;
         _remoteAddress = remoteUrl;
+        _connectionMode = 'remote';
+        _markMethodConnected('remote');
 
-        // Save current remote URL.
+        // Persist only a URL that just answered: a dead relay loopback
+        // address must not become the next cold start's candidate.
         final prefs = await SharedPreferences.getInstance();
 
         await prefs.setString(
@@ -1970,32 +2219,50 @@ class ApiService {
           remoteUrl,
         );
 
-        final remoteWorks = await _checkHealth(
-          remoteUrl,
-        );
-
-        if (remoteWorks) {
-          _baseUrl = remoteUrl;
-
-          _connectionMode = 'remote';
-          _markMethodConnected('remote');
-
-          _markMethodConnected('remote');
-
-          // F5: an offline phone just reached the tunnel.
-          if (wasOffline) connectionRestored.value = true;
-
-          AppLog.i('ApiService', 'Remote connection succeeded.');
-
-          AppLog.d('ApiService', 'Base URL -> $_baseUrl');
-
-          return true;
+        // The tunnel won, so the relay proxy is no longer the chosen
+        // transport. Close it AFTER the commit (as the LAN path does), and
+        // only when no transfer is still using it.
+        if (relayUrl != null &&
+            remoteUrl != relayUrl &&
+            !hasActiveLaptopTransfer) {
+          try {
+            await RelayService.shutdown();
+          } catch (_) {}
         }
 
-        AppLog.w('ApiService', 'Remote laptop did not respond.');
+        // F5: an offline phone just reached the laptop remotely.
+        if (wasOffline) connectionRestored.value = true;
+
+        // P0-2: the laptop answered, so any "reconnecting" has ended.
+        reconnecting.value = false;
+
+        AppLog.i('ApiService', 'Remote connection succeeded.');
+
+        AppLog.d('ApiService', 'Base URL -> $_baseUrl');
+
+        return true;
+      }
+
+      // P0-2: a resolution that failed every probe while the laptop was
+      // still sending bytes has not proved the laptop is gone. Bytes are
+      // the stronger answer, so keep the working mode and address, report
+      // "reconnecting", and let the verifier's next tick decide. Only a
+      // genuinely silent laptop falls through to offline.
+      if (shouldHoldOffOfflineVerdict) {
+        reconnecting.value = true;
+
+        AppLog.w(
+          'ApiService',
+          'Resolution found no answer, but the laptop sent a payload within '
+          '${livenessEvidenceWindow.inSeconds}s; staying connected and '
+          're-checking.',
+        );
+
+        return false;
       }
 
       _connectionMode = 'offline';
+      reconnecting.value = false;
 
       // F5: nothing connected this time; down-grade the flag so the
       // next successful resolve notifies the listening tabs again.
@@ -2031,7 +2298,12 @@ class ApiService {
 // - On success, _connectionMode and _baseUrl are updated exactly as
 //   resolveActiveUrl() would, so every existing caller keeps working.
   static Future<void> selectConnectionMethod(ConnectionMethod method) async {
-    if (_switchInProgress) return;
+    print('SYNC DEBUG selectConnectionMethod: start, method=$method, _switchInProgress=$_switchInProgress');
+    AppLog.d('ApiService', 'DEBUG selectConnectionMethod: start, method=$method, _switchInProgress=$_switchInProgress');
+    if (_switchInProgress) {
+      AppLog.d('ApiService', 'DEBUG selectConnectionMethod: early return due to _switchInProgress');
+      return;
+    }
 
     _switchInProgress = true;
     _selectedMethod = method;
@@ -2046,12 +2318,15 @@ class ApiService {
     try {
       switch (method) {
         case ConnectionMethod.lan:
+          AppLog.d('ApiService', 'DEBUG selectConnectionMethod: calling _tryLan');
           success = await _tryLan();
           break;
         case ConnectionMethod.relay:
+          AppLog.d('ApiService', 'DEBUG selectConnectionMethod: calling _tryRelay');
           success = await _tryRelay();
           break;
         case ConnectionMethod.quickTunnel:
+          AppLog.d('ApiService', 'DEBUG selectConnectionMethod: calling _tryQuickTunnel');
           success = await _tryQuickTunnel();
           break;
       }
@@ -2060,22 +2335,30 @@ class ApiService {
       AppLog.e('ApiService', 'Manual connection ($method) threw', error: e);
     }
 
+    AppLog.d('ApiService', 'DEBUG selectConnectionMethod: success=$success, failure=$failure');
     if (!success) {
       _setMethodState(method, ManualConnectionStatus.failed, failure);
-      switch (method) {
-        case ConnectionMethod.lan:
-          _lanFailure = failure;
-          break;
-        case ConnectionMethod.relay:
-          _relayFailure = failure;
-          break;
-        case ConnectionMethod.quickTunnel:
-          _quickTunnelFailure = failure;
-          break;
+      // Only overwrite the method-specific failure if an exception was caught.
+      // The _try* methods already set appropriate failure messages for
+      // expected failures (e.g., "Pair your laptop first.").
+      if (failure != null) {
+        switch (method) {
+          case ConnectionMethod.lan:
+            _lanFailure = failure;
+            break;
+          case ConnectionMethod.relay:
+            _relayFailure = failure;
+            AppLog.d('ApiService', 'DEBUG selectConnectionMethod: set _relayFailure=$_relayFailure');
+            break;
+          case ConnectionMethod.quickTunnel:
+            _quickTunnelFailure = failure;
+            break;
+        }
       }
     }
 
     _switchInProgress = false;
+    AppLog.d('ApiService', 'DEBUG selectConnectionMethod: done, _switchInProgress=false');
   }
 
   /// LAN: health-check the saved address, then fall back to LAN discovery.
@@ -2124,6 +2407,14 @@ class ApiService {
 
   /// Relay: open a relay session and health-check the local proxy URL.
   static Future<bool> _tryRelay() async {
+    AppLog.d('ApiService', 'DEBUG _tryRelay: _remoteTransportAllowed=$_remoteTransportAllowed, _localToken=$_localToken');
+    if (!_remoteTransportAllowed) {
+      AppLog.w('ApiService', 'Manual Relay: no paired laptop.');
+      _relayFailure = 'Pair your laptop first.';
+      AppLog.d('ApiService', 'DEBUG _tryRelay: set _relayFailure=$_relayFailure');
+      return false;
+    }
+
     final relayUrl = await RelayService.ensureRelayBaseUrl();
     if (relayUrl == null || relayUrl.isEmpty) {
       AppLog.w('ApiService', 'Manual Relay: no relay URL.');
@@ -2147,8 +2438,18 @@ class ApiService {
   }
 
   /// Quick Tunnel: ask the online backend for the tunnel URL, health-check it.
+  ///
+  /// Tunnel-only on purpose: this is the tile labelled "Quick Tunnel", so it
+  /// must not silently connect through the relay (the automatic path already
+  /// tries the relay first and falls back here).
   static Future<bool> _tryQuickTunnel() async {
-    final tunnelUrl = await _fetchRemoteAddress();
+    if (!_remoteTransportAllowed) {
+      AppLog.w('ApiService', 'Manual Quick Tunnel: no paired laptop.');
+      _quickTunnelFailure = 'Pair your laptop first.';
+      return false;
+    }
+
+    final tunnelUrl = await _fetchTunnelAddress();
     if (tunnelUrl == null || tunnelUrl.isEmpty) {
       AppLog.w('ApiService', 'Manual Quick Tunnel: no tunnel URL.');
       return false;
@@ -2232,8 +2533,9 @@ class ApiService {
 // ------------------------------------------------------------
 
   static Future<bool> _checkHealth(
-    String url,
-  ) async {
+    String url, {
+    Duration timeout = _idleProbeTimeout,
+  }) async {
     try {
       // F9: public health address; no session needed.
       final healthUrl = '$url/api/v1/health';
@@ -2258,7 +2560,9 @@ class ApiService {
           .timeout(
             // F5: a health probe that cannot answer within ~3 s is not
             // connected; lingering up to 10 s only delayed offline UI.
-            const Duration(seconds: 3),
+            // P0-2: the caller may widen this while a transfer is
+            // running - see healthProbeTimeout.
+            timeout,
           );
 
       stopwatch.stop();
@@ -2281,7 +2585,9 @@ class ApiService {
       }
 
       if (res.statusCode == 200) {
-        return _isLaptopHealth(res.body);
+        final healthy = _isLaptopHealth(res.body);
+        if (healthy) noteLaptopPayload();
+        return healthy;
       }
 
       // Older server.py without the health address: use the
@@ -2300,7 +2606,12 @@ class ApiService {
               const Duration(seconds: 3),
             );
 
-        return legacy.statusCode == 200 || legacy.statusCode == 401;
+        final answered =
+            legacy.statusCode == 200 || legacy.statusCode == 401;
+        // A 401 is the laptop answering, which is the only thing this
+        // probe is asking. Pairing is a separate question.
+        if (answered) noteLaptopPayload();
+        return answered;
       }
 
       return false;
@@ -2836,14 +3147,49 @@ class ApiService {
   /// The online backend answers one constant body whether or not an
   /// account owns the address, so a success here says only that the
   /// request was accepted - never that the email exists.
+  ///
+  /// STAGE6 Option A′: when this phone still holds the account's live
+  /// session and a confirmed push registration, the proof it already
+  /// persists is attached, and the server then answers with the code in
+  /// [PasswordResetResult.resetCode] instead of leaving it to the
+  /// mailbox. Nothing is claimed otherwise: a signed-out phone sends
+  /// exactly the unauthenticated request the endpoint was built for.
   static Future<PasswordResetResult> requestPasswordResetResult(
     String email,
   ) async {
+    final proof = await _readResetPhoneProof();
+
     return _passwordResetPost(
       path: '/api/v1/auth/password-reset/request',
       body: {
         'email': email,
+        ...?proof?.toBodyFields(),
       },
+      extraHeaders: proof?.toHeaders(),
+    );
+  }
+
+  /// Reads the proof out of the keystore, or null when this phone has
+  /// nothing to prove with.
+  ///
+  /// A plain read: no token is minted here, and nothing is written. The
+  /// values come back exactly as the enrollment and sign-in paths left
+  /// them, trimmed only of whitespace.
+  static Future<ResetPhoneProof?> _readResetPhoneProof() async {
+    final registrationJson = await _secureStorage.read(
+      key: pushRegistrationStorageKey,
+    );
+    final accessToken = await _secureStorage.read(
+      key: _secureOnlineToken,
+    );
+    final refreshToken = await _secureStorage.read(
+      key: _secureRefreshToken,
+    );
+
+    return buildResetPhoneProof(
+      registrationJson: registrationJson,
+      accessToken: accessToken,
+      refreshToken: refreshToken,
     );
   }
 
@@ -2875,16 +3221,21 @@ class ApiService {
   /// one, which is what makes "invalid or expired" recoverable
   /// instead of a dead end, and every failure keeps its [FailureKind]
   /// so the caller never has to look at a status code.
+  /// [extraHeaders] carries the optional proof bearer the reset
+  /// request may attach; the confirm endpoint sends none.
   static Future<PasswordResetResult> _passwordResetPost({
     required String path,
     required Map<String, String> body,
+    Map<String, String>? extraHeaders,
   }) async {
     try {
       final res = await _pooled
           .post(
             Uri.parse('$_onlineBaseUrl$path'),
-            headers: {
-              'Content-Type': 'application/json'},
+            headers: <String, String>{
+              'Content-Type': 'application/json',
+              ...?extraHeaders,
+            },
             body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 20));
@@ -2903,6 +3254,7 @@ class ApiService {
 
       final detail = data?['detail']?.toString();
       final serverMessage = data?['message']?.toString();
+      final resetCode = data?['reset_code']?.toString();
       final message = (detail != null && detail.isNotEmpty)
           ? detail
           : (serverMessage != null && serverMessage.isNotEmpty
@@ -2912,7 +3264,18 @@ class ApiService {
       if (res.statusCode == 200 ||
           res.statusCode == 201 ||
           res.statusCode == 202) {
-        return PasswordResetResult(success: true, message: message);
+        // Only the request endpoint ever returns a code, and only for a
+        // caller that proved the account. A blank value is the same as
+        // no value: the email is the only source then.
+        final code = (resetCode != null && resetCode.isNotEmpty)
+            ? resetCode
+            : null;
+
+        return PasswordResetResult(
+          success: true,
+          message: message,
+          resetCode: code,
+        );
       }
 
       // 429 carries no body worth parsing: the reset limiter fired.
@@ -3304,6 +3667,156 @@ class ApiService {
         _failureFromException(e, scope: ApiScope.online),
       );
     }
+  }
+
+  /// STAGE6 Option D. Changes the signed-in account's password. The
+  /// stored phone refresh token is sent as keep_refresh_token, so the
+  /// server's revoke-others step leaves THIS phone's session alive.
+  static Future<ApiResult<bool>> changePasswordResult(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    if (_onlineToken == null || _onlineToken!.isEmpty) {
+      return ApiResult<bool>.failure(
+        ApiFailure(
+          kind: FailureKind.unavailable,
+          message: 'Sign in to My Cloud first.',
+          scope: ApiScope.online,
+          code: 'not_signed_in',
+        ),
+      );
+    }
+
+    final keepRefreshToken =
+        (_phoneRefreshToken != null && _phoneRefreshToken!.isNotEmpty)
+            ? _phoneRefreshToken
+            : null;
+
+    Future<http.Response> send() => _pooled
+        .post(
+          Uri.parse('$_onlineBaseUrl/api/v1/auth/change-password'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $_onlineToken',
+          },
+          body: jsonEncode({
+            'current_password': currentPassword,
+            'new_password': newPassword,
+            if (keepRefreshToken != null)
+              'keep_refresh_token': keepRefreshToken,
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
+
+    final requestStartedAt = DateTime.now().millisecondsSinceEpoch;
+    if (kDebugMode) {
+      AppLog.d('ApiService',
+          'change_password_request_started request_started_at_ms=$requestStartedAt');
+    }
+
+    try {
+      var res = await send();
+
+      // A plain 401 (no code in the detail) means either the access token
+      // expired or the current password is wrong; refresh once and retry
+      // so the first case still works. A coded answer (409 parallel
+      // change, 429 limiter) is never retried.
+      if (res.statusCode == 401 && _googleDetail(res.body)['code'] == null) {
+        if (await refreshPhoneAccessToken()) {
+          res = await send();
+          // Check for revocation if retry still returns 401 or 403
+          if (res.statusCode == 401 || res.statusCode == 403) {
+            await checkRevocationOnAuthFailure(res.statusCode);
+          }
+        }
+      } else if (res.statusCode == 403) {
+        // Check for revocation on 403 without prior 401
+        await checkRevocationOnAuthFailure(403);
+      }
+
+      final requestFinishedAt = DateTime.now().millisecondsSinceEpoch;
+      final elapsedMs = requestFinishedAt - requestStartedAt;
+      if (kDebugMode) {
+        AppLog.d(
+          'ApiService',
+          'change_password_request_finished status=${res.statusCode} '
+              'elapsed_ms=$elapsedMs',
+        );
+      }
+
+      if (res.statusCode == 200) {
+        return ApiResult<bool>.success(true);
+      }
+
+      AppLog.w('ApiService', 'Change password refused: ${res.statusCode}');
+      return ApiResult<bool>.failure(_changePasswordFailure(res));
+    } catch (e) {
+      final requestFinishedAt = DateTime.now().millisecondsSinceEpoch;
+      final elapsedMs = requestFinishedAt - requestStartedAt;
+      if (kDebugMode) {
+        AppLog.d(
+          'ApiService',
+          'change_password_request_finished status=exception '
+              'elapsed_ms=$elapsedMs',
+        );
+      }
+      AppLog.w('ApiService', 'Change password error: $e');
+      return ApiResult<bool>.failure(
+        _failureFromException(e, scope: ApiScope.online),
+      );
+    }
+  }
+
+  /// The change-password endpoint answers a wrong current password as a
+  /// plain 401 (the login failure's generic shape) and a too-short or
+  /// too-long new password as a plain 400 string; only the parallel-
+  /// change 409 and the 429 limiter carry a coded detail.
+  static ApiFailure _changePasswordFailure(http.Response res) {
+    final status = res.statusCode;
+
+    if (status == 429) {
+      return _googleFailure(res);
+    }
+
+    final detail = _googleDetail(res.body);
+    final code = detail['code'];
+
+    if (status == 409 && code == 'password_changed_in_parallel') {
+      return ApiFailure(
+        kind: FailureKind.conflict,
+        message: detail['message'] ??
+            'The password was changed in another session. '
+                'Sign in with the new password.',
+        scope: ApiScope.online,
+        statusCode: status,
+        code: code,
+      );
+    }
+
+    if (status == 401) {
+      return ApiFailure(
+        kind: FailureKind.unauthorized,
+        message: 'That is not the current password. Please try again.',
+        scope: ApiScope.online,
+        statusCode: status,
+        code: 'current_password_incorrect',
+      );
+    }
+
+    if (status == 400) {
+      return ApiFailure(
+        kind: failureKindForStatus(status),
+        message: _safeDetail(
+          res.body,
+          fallback: 'That password cannot be used. Try another one.',
+        ),
+        scope: ApiScope.online,
+        statusCode: status,
+        code: 'http_400',
+      );
+    }
+
+    return _googleFailure(res);
   }
 
   /// Verifies the signed-in account's email with a fresh Google ID token.
@@ -4322,7 +4835,7 @@ class ApiService {
               ),
               headers: _authHeaders(),
             )
-            .timeout(const Duration(seconds: 15));
+            .timeout(dataRequestTimeout);
 
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
@@ -5997,15 +6510,33 @@ class ApiService {
     final int totalBytes = await file.length();
     final String filename = file.path.split(RegExp(r'[\\/]')).last;
 
-    // Each attempt gets a fresh relay session window, so a huge file may
-    // need several. Base 5, one more per 512 MB, capped at 20.
-    var maxAttempts = 5 + totalBytes ~/ (512 * 1024 * 1024);
-    if (maxAttempts > 20) maxAttempts = 20;
+    // A relay drop costs one attempt but not the transfer: the laptop
+    // reports the durable offset, and an attempt that advanced it is
+    // free. Only consecutive attempts that made no progress exhaust the
+    // budget, so a 50 MB upload can span several sessions
+    // (RELAY_TRANSFER_STABILITY_FINDINGS.md).
+    const maxAttempts = 60;
+    const maxNoProgressAttempts = 5;
 
     final client = http.Client();
     String? token;
     var offset = 0;
     var zeroRestarts = 0;
+    var attempts = 0;
+    var noProgress = 0;
+    var lastOffset = 0;
+
+    bool exhausted() =>
+        attempts >= maxAttempts || noProgress >= maxNoProgressAttempts;
+
+    void recordFailure() {
+      if (offset > lastOffset) {
+        lastOffset = offset;
+        noProgress = 0;
+      } else {
+        noProgress++;
+      }
+    }
 
     Uri sessionUri() => Uri.parse('$_baseUrl/api/v1/files/upload/session');
 
@@ -6025,21 +6556,24 @@ class ApiService {
       return const {};
     }
 
+    // P0-2: see downloadFileStreamed - a running transfer must not be
+    // reclassified as an offline laptop because a probe timed out.
+    beginLaptopTransfer();
+
     try {
-      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      while (true) {
+        if (exhausted()) break;
+        attempts++;
+
         if (isCancelled != null && isCancelled()) {
           return cancelledResult;
         }
 
-        if (attempt > 1) {
+        if (attempts > 1) {
           // The proxy that served the previous attempt may be closed
-          // (relay session drop); re-resolve so the retry uses the
-          // CURRENT base URL — the proxy port can change.
-          try {
-            await resolveActiveUrl();
-          } catch (_) {
-            // Keep the current _baseUrl; the attempt cap bounds us.
-          }
+          // (relay session drop); re-establish the transport so the
+          // retry uses the CURRENT base URL — the proxy port can change.
+          await _reestablishRelayBaseUrl();
         }
 
         final String? activeToken = token;
@@ -6060,8 +6594,9 @@ class ApiService {
                 )
                 .timeout(const Duration(seconds: 30));
           } catch (e) {
-            if (attempt < maxAttempts) {
-              await Future.delayed(Duration(milliseconds: 300 * attempt));
+            recordFailure();
+            if (!exhausted()) {
+              await Future.delayed(Duration(milliseconds: 300 * attempts));
               continue;
             }
             return unreachableResult;
@@ -6076,6 +6611,9 @@ class ApiService {
           if (created.statusCode != 200) {
             return failureFrom(created);
           }
+
+          // P0-2: the laptop answered, so it is alive.
+          noteLaptopPayload();
 
           final map = jsonMap(created.body);
           final String createdToken =
@@ -6104,8 +6642,9 @@ class ApiService {
                 )
                 .timeout(const Duration(seconds: 30));
           } catch (e) {
-            if (attempt < maxAttempts) {
-              await Future.delayed(Duration(milliseconds: 300 * attempt));
+            recordFailure();
+            if (!exhausted()) {
+              await Future.delayed(Duration(milliseconds: 300 * attempts));
               continue;
             }
             return unreachableResult;
@@ -6131,6 +6670,8 @@ class ApiService {
           if (probe.statusCode != 200) {
             return failureFrom(probe);
           }
+
+          noteLaptopPayload();
 
           final map = jsonMap(probe.body);
           final probedOffset = map['offset'];
@@ -6173,8 +6714,9 @@ class ApiService {
             print('ApiService: resumable upload interrupted at byte '
                 '$offset -> $e');
           }
-          if (attempt < maxAttempts) {
-            await Future.delayed(Duration(milliseconds: 300 * attempt));
+          recordFailure();
+          if (!exhausted()) {
+            await Future.delayed(Duration(milliseconds: 300 * attempts));
             continue;
           }
           return unreachableResult;
@@ -6186,6 +6728,9 @@ class ApiService {
         }
 
         final response = await http.Response.fromStream(streamed);
+
+        // Any answer to the upload body is proof the laptop is alive.
+        noteLaptopPayload();
 
         if (response.statusCode == 401) {
           final renewed = await _handleUnauthorized();
@@ -6214,8 +6759,9 @@ class ApiService {
           token = (response.headers[_uploadTokenHeader] ??
                   map['token'] as String?) ??
               token;
-          if (attempt < maxAttempts) {
-            await Future.delayed(Duration(milliseconds: 300 * attempt));
+          recordFailure();
+          if (!exhausted()) {
+            await Future.delayed(Duration(milliseconds: 300 * attempts));
             continue;
           }
           return unreachableResult;
@@ -6223,10 +6769,12 @@ class ApiService {
 
         if (response.statusCode == 403 &&
             _errorCode(response) == invalidSessionCode) {
-          if (zeroRestarts >= 1) return failureFrom(response);
+          if (zeroRestarts >= 1 || exhausted()) return failureFrom(response);
           zeroRestarts++;
           token = null;
           offset = 0;
+          noProgress++;
+          lastOffset = 0;
           continue;
         }
 
@@ -6243,6 +6791,7 @@ class ApiService {
       }
       return unreachableResult;
     } finally {
+      endLaptopTransfer();
       client.close();
     }
   }
@@ -6677,7 +7226,11 @@ class ApiService {
     if (_connectionMode == 'remote' && _baseUrl.startsWith('https://')) {
       return _baseUrl;
     }
-    final fetched = await _fetchRemoteAddress();
+    // Cloud saves are accepted only over the laptop's Cloudflare tunnel
+    // (the laptop refuses relay traffic with export_needs_tunnel), so the
+    // lookup here is tunnel-only: the relay-first candidate could never
+    // supply an https address.
+    final fetched = await _fetchTunnelAddress();
     if (fetched != null && fetched.startsWith('https://')) {
       _remoteAddress = fetched;
       return fetched;
@@ -6714,7 +7267,7 @@ class ApiService {
 
     var support = await _exportHealth(base);
     if (support == ExportSupport.unreachable) {
-      final fresh = await _fetchRemoteAddress();
+      final fresh = await _fetchTunnelAddress();
       if (fresh != null && fresh.startsWith('https://') && fresh != base) {
         _remoteAddress = fresh;
         support = await _exportHealth(fresh);
@@ -7026,7 +7579,7 @@ class ApiService {
             uri,
             headers: _authHeaders(),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(dataRequestTimeout);
 
       if (kDebugMode) {
         print('FILES: $uri -> ${res.statusCode}');
@@ -7107,7 +7660,7 @@ class ApiService {
             uri,
             headers: _authHeaders(),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(dataRequestTimeout);
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -7451,7 +8004,7 @@ class ApiService {
             uri,
             headers: _authHeaders(),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(dataRequestTimeout);
 
       if (kDebugMode) {
         print('RECENTS: $uri -> ${res.statusCode}');
@@ -7565,6 +8118,35 @@ class ApiService {
     return null;
   }
 
+  /// How long a streamed download may go without a chunk before the
+  /// attempt is abandoned and resumed. A relay leg that goes half-open
+  /// never closes the stream, so without this the transfer waits
+  /// forever. Production uses 45 s; tests shorten it.
+  @visibleForTesting
+  static Duration downloadStallTimeout = const Duration(seconds: 45);
+
+  /// Re-establish the transport for a resume attempt.
+  ///
+  /// A relay drop closes the local proxy, so the retry must use the
+  /// CURRENT base URL. In remote mode ask the relay directly: it reuses
+  /// a live session and creates a new one otherwise, without the LAN
+  /// sweep a full resolve performs. Anything else falls back to the
+  /// ordinary resolver.
+  static Future<void> _reestablishRelayBaseUrl() async {
+    try {
+      if (_connectionMode == 'remote') {
+        final relayUrl = await RelayService.ensureRelayBaseUrl();
+        if (relayUrl != null && relayUrl.isNotEmpty) {
+          _baseUrl = relayUrl;
+          return;
+        }
+      }
+      await resolveActiveUrl();
+    } catch (_) {
+      // Keep the current base URL; the caller's attempt cap bounds us.
+    }
+  }
+
   static Future<File?> downloadFileStreamed({
     required String filePath,
     required String savePath,
@@ -7592,11 +8174,21 @@ class ApiService {
     // means the token is no good (e.g. the laptop restarted): restart
     // from zero without it, which pays one new allowance. Attempts are
     // capped with backoff.
-    const maxAttempts = 5;
+    // A relay drop costs one attempt but not the transfer: an attempt
+    // that moved the offset is free, and only consecutive attempts that
+    // made no progress exhaust the budget. A 50 MB file needs several
+    // sessions at ~6-10 MB each, so a flat cap of 5 could never finish
+    // it (RELAY_TRANSFER_STABILITY_FINDINGS.md).
+    const maxAttempts = 60;
+    const maxNoProgressAttempts = 5;
     const tokenHeader = 'x-jcloud-download-token';
     const invalidSessionCode = 'download_session_invalid';
 
     final client = http.Client();
+
+    // P0-2: while this transfer runs the health probe gets a wider budget
+    // and a probe timeout stops being evidence that the laptop is gone.
+    beginLaptopTransfer();
 
     try {
       final file = File(savePath);
@@ -7604,8 +8196,26 @@ class ApiService {
       var total = -1;
       String? resumeToken;
       var zeroRestarts = 0;
+      var attempts = 0;
+      var noProgress = 0;
+      var lastReceived = 0;
 
-      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      bool exhausted() =>
+          attempts >= maxAttempts || noProgress >= maxNoProgressAttempts;
+
+      void recordFailure() {
+        if (received > lastReceived) {
+          lastReceived = received;
+          noProgress = 0;
+        } else {
+          noProgress++;
+        }
+      }
+
+      while (true) {
+        if (exhausted()) break;
+        attempts++;
+
         // Already holding the whole file: nothing left to request.
         if (total > 0 && received >= total) {
           onProgress?.call(1.0);
@@ -7620,13 +8230,9 @@ class ApiService {
 
         if (canResume) {
           // The proxy that served the previous attempt may be closed
-          // (relay session drop); re-resolve so the retry uses the
-          // CURRENT base URL — the proxy port can change.
-          try {
-            await resolveActiveUrl();
-          } catch (_) {
-            // Keep the current _baseUrl; the attempt cap bounds us.
-          }
+          // (relay session drop); re-establish the transport so the
+          // retry uses the CURRENT base URL — the proxy port can change.
+          await _reestablishRelayBaseUrl();
         }
 
         final uri = Uri.parse(
@@ -7651,13 +8257,16 @@ class ApiService {
         } catch (e) {
           // Could not even reach the laptop. Only a continuation is
           // worth retrying; a fresh transfer fails as before.
-          if (canResume && attempt < maxAttempts) {
-            if (kDebugMode) {
-              print('ApiService: streamed download send failed at byte '
-                  '$received -> $e');
+          if (canResume) {
+            recordFailure();
+            if (!exhausted()) {
+              if (kDebugMode) {
+                print('ApiService: streamed download send failed at byte '
+                    '$received -> $e');
+              }
+              await Future.delayed(Duration(milliseconds: 300 * attempts));
+              continue;
             }
-            await Future.delayed(Duration(milliseconds: 300 * attempt));
-            continue;
           }
           rethrow;
         }
@@ -7714,7 +8323,12 @@ class ApiService {
           );
 
           try {
-            await for (final chunk in response.stream) {
+            // A relay leg that goes half-open never closes the stream:
+            // without this deadline the download waits forever. The
+            // timer resets on every chunk, so a slow-but-moving
+            // transfer is unaffected.
+            await for (final chunk in
+                response.stream.timeout(downloadStallTimeout)) {
               if (isCancelled != null && isCancelled()) {
                 await sink.close();
                 try {
@@ -7730,15 +8344,20 @@ class ApiService {
               sink.add(chunk);
               received += chunk.length;
 
+              // P0-2: bytes from the laptop are proof of life.
+              noteLaptopPayload();
+
               if (onProgress != null && total > 0) {
                 onProgress(received / total);
               }
             }
           } catch (e) {
-            // Mid-body drop (relay session close, lost connection):
-            // keep what was written and retry from `received`.
+            // Mid-body drop (relay session close, lost connection, or
+            // the stall watchdog): keep what was written and retry from
+            // `received`.
             await sink.close();
-            if (attempt >= maxAttempts) {
+            recordFailure();
+            if (exhausted()) {
               onFailure?.call(_failureFromException(e));
               return null;
             }
@@ -7746,7 +8365,7 @@ class ApiService {
               print('ApiService: streamed download interrupted at byte '
                   '$received -> $e');
             }
-            await Future.delayed(Duration(milliseconds: 300 * attempt));
+            await Future.delayed(Duration(milliseconds: 300 * attempts));
             continue;
           }
           await sink.close();
@@ -7755,12 +8374,13 @@ class ApiService {
             onProgress?.call(1.0);
             return file;
           }
-          if (total > 0 && received < total && attempt < maxAttempts) {
+          if (total > 0 && received < total) {
             // Clean EOF but short: the token is still valid, fetch the
             // rest from `received`.
-            continue;
-          }
-          if (total > 0 && received < total) {
+            recordFailure();
+            if (!exhausted()) {
+              continue;
+            }
             onFailure?.call(ApiFailure(
               kind: FailureKind.unknown,
               message: defaultMessageFor(FailureKind.unknown),
@@ -7783,13 +8403,15 @@ class ApiService {
           // Token missing/forged/expired/spent (e.g. the laptop
           // restarted): restart from zero, once, without the token.
           // That pays one new allowance.
-          if (zeroRestarts >= 1 || attempt >= maxAttempts) {
+          if (zeroRestarts >= 1 || exhausted()) {
             onFailure?.call(_failureFromResponse(refusal));
             return null;
           }
           zeroRestarts++;
           received = 0;
           resumeToken = null;
+          noProgress++;
+          lastReceived = 0;
           continue;
         }
 
@@ -7814,6 +8436,7 @@ class ApiService {
       }
       onFailure?.call(_failureFromException(e));
     } finally {
+      endLaptopTransfer();
       client.close();
     }
 
@@ -8045,7 +8668,7 @@ class ApiService {
             ),
             headers: _authHeaders(),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(dataRequestTimeout);
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -8147,7 +8770,7 @@ class ApiService {
             ),
             headers: _authHeaders(),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(dataRequestTimeout);
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -8937,8 +9560,10 @@ class _TunnelE2eClient extends http.BaseClient {
   ) async {
     request.headers['X-JCloud-E2E'] = 'v1';
 
+    final cipher = ApiService._tunnelCipherFor(key);
+
     if (plaintext.isNotEmpty) {
-      request.bodyBytes = RelayE2e.encrypt(key, plaintext);
+      request.bodyBytes = cipher.encrypt(plaintext);
     }
 
     final response = await _inner.send(request);
@@ -8958,7 +9583,7 @@ class _TunnelE2eClient extends http.BaseClient {
       return _rebuild(response, bytes, response.headers);
     }
 
-    final decrypted = RelayE2e.decrypt(key, bytes);
+    final decrypted = cipher.decrypt(bytes);
 
     final headers = Map<String, String>.from(response.headers)
       ..remove('x-jcloud-e2e')

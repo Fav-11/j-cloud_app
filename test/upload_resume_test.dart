@@ -155,6 +155,63 @@ void main() {
     expect(tokens, [null, 'tok-1', 'tok-1', 'tok-2']);
   });
 
+  test('a large upload survives more than five relay drops', () async {
+    final file = await writeFile('many.bin', payload);
+
+    var durableBytes = 0;
+    var puts = 0;
+
+    handler = (req) async {
+      final path = req.uri.path;
+
+      if (req.method == 'POST' && path == '/api/v1/files/upload/session') {
+        await drain(req);
+        json(req, {'token': 'tok-1', 'offset': 0, 'size': payload.length});
+        return;
+      }
+
+      if (req.method == 'GET' && path == '/api/v1/files/upload/session') {
+        json(req, {
+          'token': 'tok-1',
+          'offset': durableBytes,
+          'size': payload.length,
+        });
+        return;
+      }
+
+      if (req.method == 'PUT' && path == '/api/v1/files/upload/session') {
+        puts++;
+        var receivedThisPut = 0;
+        await for (final chunk in req) {
+          durableBytes += chunk.length;
+          receivedThisPut += chunk.length;
+          // Drop every 1 MiB, like a relay session closing mid-body.
+          if (receivedThisPut >= 1024 * 1024 && durableBytes < payload.length) {
+            final socket = await req.response.detachSocket(
+              writeHeaders: false,
+            );
+            socket.destroy();
+            return;
+          }
+        }
+        json(req, {
+          'status': 'success',
+          'message': 'File uploaded successfully.',
+        });
+        return;
+      }
+
+      req.response.statusCode = 404;
+      req.response.close();
+    };
+
+    final result = await ApiService.uploadFileTyped(file: file);
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(puts, greaterThan(5),
+        reason: 'the old flat cap of 5 attempts could not finish this');
+  });
+
   test('an invalid session token restarts from zero exactly once', () async {
     final file = await writeFile('restart.bin', payload);
 

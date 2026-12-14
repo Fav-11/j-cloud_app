@@ -99,6 +99,18 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
     if (!mounted) return;
 
+    // Pairing is a precondition for every laptop connection: the resolver
+    // refuses remote transports without it, so a phone that holds no laptop
+    // session is offline by design, not because the laptop is unreachable.
+    // "Pair your laptop" is the honest state here, and its copy makes no
+    // reachability claim; reporting "connection failed" would be wrong.
+    if (!ApiService.hasLaptopToken) {
+      setState(() {
+        _state = _ConnectionState.pairingInvalidated;
+      });
+      return;
+    }
+
     AppLog.d('ConnectionScreen', 'Checking saved local session…');
 
     // F5: an authenticated /api/v1/system/info probe cannot succeed

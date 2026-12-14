@@ -10,9 +10,11 @@
 //
 // Rules kept from the design:
 //
-//  1. ONE snackbar at a time, priority Laptop Offline -> Online
-//     Unreachable -> Pair Prompt. Lower banners stay hidden while a
-//     higher one is up and fall back into place the moment it clears.
+//  1. ONE snackbar at a time, priority Laptop Offline -> Reconnecting ->
+//     Online Unreachable -> Pair Prompt. Lower banners stay hidden while
+//     a higher one is up and fall back into place the moment it clears.
+//     Reconnecting (P0-2) only ever appears while the laptop is still
+//     sending bytes, i.e. when the app refused to declare it offline.
 //  2. MANUAL dismiss only. No auto-dismiss timer.
 //  3. Dismiss hides the snackbar and changes nothing else: connection
 //     state, pairing state and subscription state all belong to
@@ -41,9 +43,10 @@ import '../services/api_service.dart';
 import '../theme/app_colors.dart';
 import 'floating_snackbar.dart';
 
-/// Which of the three banners is (or is not) showing.
+/// Which of the four banners is (or is not) showing.
 enum _BannerKind {
   laptopOffline,
+  reconnecting,
   onlineUnreachable,
   pairPrompt,
 }
@@ -89,11 +92,13 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
   /// first listener callback, which is an observation, not a transition.
   bool? _lastConnectionRestored;
   bool? _lastOnlineUnreachable;
+  bool? _lastReconnecting;
 
   /// Per-cause dismissal. Clearing one of these is what lets a
   /// connection banner come back after the connection breaks again.
   bool _dismissedLaptop = false;
   bool _dismissedOnline = false;
+  bool _dismissedReconnecting = false;
 
   /// The pair prompt never re-shows once dismissed.
   bool _pairPromptDismissed = false;
@@ -104,6 +109,7 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
 
     ApiService.connectionRestored.addListener(_onConnectionChanged);
     ApiService.onlineUnreachable.addListener(_onOnlineUnreachableChanged);
+    ApiService.reconnecting.addListener(_onReconnectingChanged);
 
     // A ValueNotifier only notifies on a *change*, so an
     // already-offline laptop (ApiService.isOffline is true from the
@@ -113,13 +119,30 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
     // observations, not transitions, so they clear no dismissal latch.
     _onConnectionChanged();
     _onOnlineUnreachableChanged();
+    _onReconnectingChanged();
   }
 
   @override
   void dispose() {
     ApiService.connectionRestored.removeListener(_onConnectionChanged);
     ApiService.onlineUnreachable.removeListener(_onOnlineUnreachableChanged);
+    ApiService.reconnecting.removeListener(_onReconnectingChanged);
     super.dispose();
+  }
+
+  /// P0-2: "reconnecting" is the state a probe timeout produces while the
+  /// laptop is demonstrably still sending. It is a fresh transition each
+  /// time, so a dismissal only lasts until the next slow probe.
+  void _onReconnectingChanged() {
+    final reconnecting = ApiService.reconnecting.value;
+    final first = _lastReconnecting == null;
+
+    if (!first && _lastReconnecting == false && reconnecting) {
+      _dismissedReconnecting = false;
+    }
+
+    _lastReconnecting = reconnecting;
+    _sync();
   }
 
   /// The laptop banner follows `ApiService.isOffline`, a plain getter
@@ -166,6 +189,12 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
       return _dismissedLaptop ? null : _BannerKind.laptopOffline;
     }
 
+    // Only reachable while connected: the offline verdict clears the flag
+    // (ApiService), so a real loss still shows "Laptop offline".
+    if (ApiService.reconnecting.value) {
+      return _dismissedReconnecting ? null : _BannerKind.reconnecting;
+    }
+
     if (ApiService.onlineUnreachable.value) {
       return _dismissedOnline ? null : _BannerKind.onlineUnreachable;
     }
@@ -190,6 +219,9 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
     switch (visible) {
       case _BannerKind.laptopOffline:
         _dismissedLaptop = true;
+        break;
+      case _BannerKind.reconnecting:
+        _dismissedReconnecting = true;
         break;
       case _BannerKind.onlineUnreachable:
         _dismissedOnline = true;
@@ -219,6 +251,19 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
           message: 'Your laptop is unreachable. '
               'Files and file actions are unavailable until you reconnect.',
           icon: LucideIcons.wifiOff,
+          onDismiss: _dismiss,
+          addStatusBarInset: false,
+        );
+      case _BannerKind.reconnecting:
+        return FloatingSnackbar(
+          key: const ValueKey('connection_snackbar_reconnecting'),
+          title: 'Reconnecting…',
+          message: 'Your laptop is busy sending or receiving the transfer. '
+              'The connection is still live; this will settle on its own.',
+          icon: LucideIcons.refreshCw,
+          backgroundColor: const Color(0xFF3A2B00),
+          borderColor: AppColors.warning,
+          iconColor: AppColors.warning,
           onDismiss: _dismiss,
           addStatusBarInset: false,
         );

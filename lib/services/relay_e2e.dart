@@ -40,47 +40,13 @@ class RelayE2e {
     Uint8List key,
     Uint8List plaintext,
     Uint8List nonce,
-  ) {
-    final cipher = pc.GCMBlockCipher(pc.AESEngine())
-      ..init(
-        true,
-        pc.AEADParameters(pc.KeyParameter(key), tagBytes * 8, nonce,
-            Uint8List(0)),
-      );
-
-    final ciphertext = cipher.process(plaintext);
-
-    final out = BytesBuilder();
-    out.addByte(version);
-    out.add(nonce);
-    out.add(ciphertext);
-
-    return out.toBytes();
-  }
+  ) =>
+      RelayE2eCipher.forKey(key).encryptWithNonce(plaintext, nonce);
 
   /// Decrypt one mux DATA payload. Throws on any integrity failure
   /// (truncated, unknown version, tampered tag, wrong key).
-  static Uint8List decrypt(Uint8List key, Uint8List payload) {
-    if (payload.length < overheadBytes) {
-      throw const FormatException('relay e2e: payload too short');
-    }
-
-    if (payload[0] != version) {
-      throw const FormatException('relay e2e: unknown payload version');
-    }
-
-    final nonce = Uint8List.sublistView(payload, 1, headerBytes);
-    final ciphertextBlob = Uint8List.sublistView(payload, headerBytes);
-
-    final cipher = pc.GCMBlockCipher(pc.AESEngine())
-      ..init(
-        false,
-        pc.AEADParameters(pc.KeyParameter(key), tagBytes * 8, nonce,
-            Uint8List(0)),
-      );
-
-    return cipher.process(ciphertextBlob);
-  }
+  static Uint8List decrypt(Uint8List key, Uint8List payload) =>
+      RelayE2eCipher.forKey(key).decrypt(payload);
 
   /// The token-mint response carries the key base64-encoded. Returns
   /// null when absent or malformed so the tunnel fails closed.
@@ -111,5 +77,70 @@ class RelayE2e {
     }
 
     return nonce;
+  }
+}
+
+/// Reusable per-session cipher. Owns one GCMBlockCipher and
+/// reinitializes it per message (fresh nonce each time), so the hot
+/// path does not allocate a fresh engine per envelope. Wire format is
+/// identical to [RelayE2e]'s one-shot helpers.
+class RelayE2eCipher {
+  RelayE2eCipher._(this._key);
+
+  factory RelayE2eCipher.forKey(Uint8List key) {
+    if (key.length != 32) {
+      throw ArgumentError('relay e2e key must be 32 bytes');
+    }
+    return RelayE2eCipher._(Uint8List.fromList(key));
+  }
+
+  final Uint8List _key;
+  final pc.GCMBlockCipher _cipher = pc.GCMBlockCipher(pc.AESEngine());
+
+  Uint8List encrypt(Uint8List plaintext) =>
+      _seal(plaintext, RelayE2e.freshNonce());
+
+  Uint8List encryptWithNonce(Uint8List plaintext, Uint8List nonce) =>
+      _seal(plaintext, nonce);
+
+  Uint8List decrypt(Uint8List payload) {
+    if (payload.length < RelayE2e.overheadBytes) {
+      throw const FormatException('relay e2e: payload too short');
+    }
+
+    if (payload[0] != RelayE2e.version) {
+      throw const FormatException('relay e2e: unknown payload version');
+    }
+
+    final nonce = Uint8List.sublistView(payload, 1, RelayE2e.headerBytes);
+    final ciphertextBlob =
+        Uint8List.sublistView(payload, RelayE2e.headerBytes);
+
+    return _process(false, nonce, ciphertextBlob);
+  }
+
+  Uint8List _seal(Uint8List plaintext, Uint8List nonce) {
+    final ciphertext = _process(true, nonce, plaintext);
+
+    final out = BytesBuilder();
+    out.addByte(RelayE2e.version);
+    out.add(nonce);
+    out.add(ciphertext);
+
+    return out.toBytes();
+  }
+
+  Uint8List _process(bool forEncryption, Uint8List nonce, Uint8List input) {
+    _cipher.init(
+      forEncryption,
+      pc.AEADParameters(
+        pc.KeyParameter(_key),
+        RelayE2e.tagBytes * 8,
+        nonce,
+        Uint8List(0),
+      ),
+    );
+
+    return Uint8List.fromList(_cipher.process(input));
   }
 }

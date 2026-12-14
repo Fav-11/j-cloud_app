@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting, debugPrint;
+import 'package:flutter/foundation.dart' show visibleForTesting, debugPrint, kDebugMode;
 import 'package:http/http.dart' as http;
 
 import 'api_service.dart';
@@ -12,6 +12,22 @@ import 'paired_laptop_device_id.dart';
 import 'phone_device_identity.dart';
 import 'relay_e2e.dart';
 import 'relay_tls_trust.dart';
+
+/// Per-envelope relay trace gate (Finding C-3).
+///
+/// Every traced line interpolates the chunk length, so on a busy
+/// transfer the string building alone cost more than the payload copy
+/// it was describing. Off by default; turn it on for a diagnosis
+/// session with `--dart-define=RELAY_TRACE=true` in a debug build.
+const bool _relayTraceEnabled = bool.fromEnvironment('RELAY_TRACE');
+
+/// Relay diagnostics: no-ops unless the build is debug AND the owner
+/// enabled the trace define.
+void _relayTrace(String message) {
+  if (kDebugMode && _relayTraceEnabled) {
+    debugPrint(message);
+  }
+}
 
 /// RelayService (R-15) — phone side of the J-Cloud Relay.
 ///
@@ -82,7 +98,7 @@ class RelayService {
   /// payload between the phone and the laptop is AES-256-GCM under it
   /// so the relay only ever sees ciphertext. Null → tunnel does not
   /// start (fail closed).
-  Uint8List? _e2eKey;
+  RelayE2eCipher? _e2eCipher;
 
   // ------------------------------------------------------------------
   // Pairing-reliability state (P0 fix set)
@@ -387,7 +403,7 @@ class RelayService {
         return null;
       }
 
-      _e2eKey = minted.e2eKey;
+      _e2eCipher = RelayE2eCipher.forKey(minted.e2eKey);
 
       // 3. TLS connect + MSG_AUTH. Socket/TLS/handshake failures are
       // transport-level: same-session reauth if attempts remain.
@@ -813,30 +829,34 @@ class RelayService {
       buffer.add(utf8.encode('Connection: close\r\n'));
     }
 
-    final body = await _readBody(request);
+    // Send the head first, then stream the body as it arrives. Buffering
+    // the whole body (the old _readBody) needed roughly twice the file
+    // size in RAM and only started the upload after the last byte was
+    // read, which made a 50 MB upload an OOM risk and an apparent 0%
+    // stall.
+    final declaredLength = request.contentLength;
 
-    buffer.add(utf8.encode('Content-Length: ${body.length}\r\n\r\n'));
-    buffer.add(body);
+    if (declaredLength < 0) {
+      // No Content-Length (chunked request): fall back to buffering so
+      // the forwarded request still carries a length.
+      final body = await _readBody(request);
+      buffer.add(utf8.encode('Content-Length: ${body.length}\r\n\r\n'));
+      buffer.add(body);
+      _sendPlain(socket, streamId, buffer.takeBytes());
+    } else {
+      buffer.add(utf8.encode('Content-Length: $declaredLength\r\n\r\n'));
 
-    // Send request bytes as DATA (E2E-encrypted, relay fix #1), then
-    // HALF_CLOSE. The plaintext is chunked before encryption exactly
-    // like relay_client.py does, so every DATA envelope fits inside
-    // the u16 mux length field no matter how large the upload is.
-    final plain = buffer.takeBytes();
-    var offset = 0;
-    while (offset < plain.length) {
-      final end = (offset + _maxDataPlaintext).clamp(0, plain.length);
-      _muxSend(
-        socket,
-        streamId,
-        _muxData,
-        RelayE2e.encrypt(
-          _e2eKey!,
-          Uint8List.fromList(plain.sublist(offset, end)),
-        ),
-      );
+      // The head goes out first, on its own: the laptop tags the stream
+      // with X-JCloud-Relay by splitting the first DATA envelope at the
+      // request line, so the head must not wait behind body bytes.
+      _sendPlain(socket, streamId, buffer.takeBytes());
 
-      offset = end;
+      await for (final chunk in request) {
+        _sendPlain(socket, streamId, chunk);
+        // Backpressure: without this the whole file would queue in the
+        // socket's user-space buffer instead of pacing the reader.
+        await socket.flush();
+      }
     }
 
     _muxSend(socket, streamId, _muxHalfClose, null);
@@ -852,13 +872,22 @@ class RelayService {
 
       request.response.statusCode = head.status;
       head.headers.forEach((name, values) {
-        if (_hopHeaders.contains(name.toLowerCase())) return;
+        if (_isHoppedResponseHeader(name)) return;
         for (final value in values) {
           try {
             request.response.headers.add(name, value);
           } catch (_) {}
         }
       });
+
+      // The laptop's Content-Length is an end-to-end framing attribute of
+      // ITS response, not a hop-by-hop instruction for the relay. Re-emitting
+      // it lets the caller see the size (progress bar, byte counters) and
+      // discover a truncated body instead of trusting a chunked EOF.
+      final headContentLength = contentLengthFromResponseHead(head.headers);
+      if (headContentLength != null) {
+        request.response.contentLength = headContentLength;
+      }
 
       await for (final chunk in completer.bodyStream()) {
         request.response.add(chunk);
@@ -881,6 +910,64 @@ class RelayService {
     'content-length',
   };
 
+  /// Whether a header of the laptop's response must be dropped when it
+  /// is re-emitted on the phone's loopback hop.
+  ///
+  /// Hop-by-hop only. `Content-Length` is in this set because dart:io
+  /// forbids adding that header by hand; the value still has to reach
+  /// the caller (progress bar, byte counters, truncation check), so it
+  /// is carried by [contentLengthFromResponseHead] +
+  /// `response.contentLength` instead. Everything else the laptop sent
+  /// is re-emitted unchanged.
+  static bool _isHoppedResponseHeader(String name) =>
+      _hopHeaders.contains(name.toLowerCase());
+
+  /// The laptop's `Content-Length` for a parsed response head, or null
+  /// when it is absent, unparseable or ambiguous.
+  static int? contentLengthFromResponseHead(Map<String, List<String>> head) {
+    for (final entry in head.entries) {
+      if (entry.key.toLowerCase() != 'content-length') continue;
+      if (entry.value.length != 1) return null;
+      final parsed = int.tryParse(entry.value.first.trim());
+      if (parsed == null || parsed < 0) return null;
+      return parsed;
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static bool isHoppedResponseHeaderForTesting(String name) =>
+      _isHoppedResponseHeader(name);
+
+  @visibleForTesting
+  static int? contentLengthFromResponseHeadForTesting(
+          Map<String, List<String>> head) =>
+      contentLengthFromResponseHead(head);
+
+  /// Chunk plaintext into mux DATA envelopes and send it.
+  ///
+  /// Every envelope must fit the u16 mux length field and the
+  /// MSG_TRANSPORT frame limit, so the plaintext is split before
+  /// encryption exactly like relay_client.py does.
+  void _sendPlain(Socket socket, int streamId, List<int> plain) {
+    var offset = 0;
+
+    while (offset < plain.length) {
+      final end = (offset + _maxDataPlaintext).clamp(0, plain.length);
+
+      _muxSend(
+        socket,
+        streamId,
+        _muxData,
+        _e2eCipher!.encrypt(
+          Uint8List.fromList(plain.sublist(offset, end)),
+        ),
+      );
+
+      offset = end;
+    }
+  }
+
   static Future<Uint8List> _readBody(HttpRequest request) async {
     final builder = BytesBuilder();
     await for (final chunk in request) {
@@ -895,10 +982,93 @@ class RelayService {
 
   final Map<int, _StreamCompleter> _pendingStreams = {};
 
+  /// A view of the unconsumed frame bytes. `BytesBuilder.toBytes()` copies;
+  /// the buffer is reset whenever a socket callback finishes with it, so
+  /// the copy sits at one per socket chunk, not one per frame.
+  Uint8List _framePendingBytes() {
+    if (_framePendingOffset == 0) return _framePending.toBytes();
+    final full = _framePending.toBytes();
+    final remaining = full.length - _framePendingOffset;
+    final view = Uint8List.view(
+      full.buffer,
+      full.offsetInBytes + _framePendingOffset,
+      remaining,
+    );
+    // Compact so the next callback starts at offset 0 again.
+    _framePending.clear();
+    _framePendingOffset = 0;
+    _framePending.add(view);
+    return view;
+  }
+
+  // ------------------------------------------------------------------
+  // Test seams (RELAY_TRANSFER_UI_LATENCY_FIX / findings B + C). Pure
+  // drive points for the intake path: they let a test feed JCR1 frames
+  // with no relay socket and read back what the caller would have
+  // received, which is exactly what the copy/straddle regressions
+  // would break.
+  // ------------------------------------------------------------------
+
+  /// Feeds raw bytes as if they had arrived on the relay socket.
+  ///
+  /// Chunking is the test's business: passing odd-sized pieces here is
+  /// how the straddling buffers are exercised.
+  @visibleForTesting
+  void receiveForTest(List<int> bytes) {
+    _framePending.add(Uint8List.fromList(bytes));
+    _drainFrames();
+  }
+
+  /// Registers a response collector for [streamId] and installs the E2E
+  /// key so the test can seal envelopes the way the laptop does.
+  @visibleForTesting
+  void installStreamForTest(int streamId, {required Uint8List e2eKey}) {
+    _e2eCipher = RelayE2eCipher.forKey(e2eKey);
+    _pendingStreams[streamId] = _StreamCompleter();
+  }
+
+  @visibleForTesting
+  Map<String, List<String>>? headForTest(int streamId) =>
+      _pendingStreams[streamId]?._parsedHead?.headers;
+
+  /// Whether [streamId]'s head parser has seen the blank line yet. The
+  /// collected bytes can still be advancing while this stays false —
+  /// that is exactly the state finding C is about.
+  @visibleForTesting
+  bool headersParsedForTest(int streamId) =>
+      _pendingStreams[streamId]?.headersParsed ?? false;
+
+  /// Resolves when [streamId]'s head future settles: true when a head was
+  /// parsed, false when the stream failed first (closed before the head
+  /// arrived). A transfer whose response never produces a head must
+  /// settle this way rather than leave the caller waiting.
+  @visibleForTesting
+  Future<bool> headSettledForTest(int streamId) async {
+    final stream = _pendingStreams[streamId];
+    if (stream == null) return false;
+    try {
+      await stream.head.future;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Closes a test-installed collector, the way a FIN or a torn-down
+  /// transfer does.
+  @visibleForTesting
+  void closeStreamForTest(int streamId) {
+    _pendingStreams.remove(streamId)?.close();
+  }
+
+  @visibleForTesting
+  Stream<Uint8List>? bodyForTest(int streamId) =>
+      _pendingStreams[streamId]?.bodyStream();
+
   void _pumpIncoming(Socket socket) {
     socket.listen(
       (chunk) {
-        _framePending.addAll(chunk);
+        _framePending.add(chunk);
         _drainFrames();
       },
       onError: (_) => _teardownSocket(socket),
@@ -909,33 +1079,58 @@ class RelayService {
   /// Bytes received so far but not yet consumed as full JCR1 frames.
   /// Frames can straddle socket chunks, so accumulation survives
   /// across listen() callbacks.
-  final List<int> _framePending = [];
+  /// Bytes received so far but not yet consumed as full JCR1 frames.
+  /// Frames can straddle socket chunks, so accumulation survives
+  /// across listen() callbacks.
+  ///
+  /// Held as one buffer plus a consumed offset instead of the old
+  /// `List<int>` + `removeRange(0, total)`: shifting the whole
+  /// remainder per frame is O(remaining) and, over a relay transfer,
+  /// O(n²) in the bytes in flight. Only the actual frame payload is
+  /// copied, and only when the socket chunks demand it.
+  final BytesBuilder _framePending = BytesBuilder();
+  var _framePendingOffset = 0;
 
   void _drainFrames() {
     while (true) {
-      if (_framePending.length < 12) return;
+      final pending = _framePending.length - _framePendingOffset;
+
+      if (pending < 12) {
+        if (pending == 0 && _framePendingOffset > 0) {
+          _framePending.clear();
+          _framePendingOffset = 0;
+        }
+        return; // wait for more bytes
+      }
+
+      final bytes = _framePendingBytes();
+      final head = _framePendingOffset;
 
       // 'JCR1'
-      if (_framePending[0] != 0x4A ||
-          _framePending[1] != 0x43 ||
-          _framePending[2] != 0x52 ||
-          _framePending[3] != 0x31) {
+      if (bytes[head] != 0x4A ||
+          bytes[head + 1] != 0x43 ||
+          bytes[head + 2] != 0x52 ||
+          bytes[head + 3] != 0x31) {
         // Garbled stream — kill the tunnel.
         _shutdown();
         return;
       }
 
-      final msgType = _framePending[5];
-      final payloadLen = (_framePending[8] << 24) |
-          (_framePending[9] << 16) |
-          (_framePending[10] << 8) |
-          _framePending[11];
+      final msgType = bytes[head + 5];
+      final payloadLen = (bytes[head + 8] << 24) |
+          (bytes[head + 9] << 16) |
+          (bytes[head + 10] << 8) |
+          bytes[head + 11];
       final total = 12 + payloadLen;
 
-      if (_framePending.length < total) return; // wait for more bytes
+      if (pending < total) return; // wait for more bytes
 
-      final payload = Uint8List.fromList(_framePending.sublist(12, total));
-      _framePending.removeRange(0, total);
+      final payload = Uint8List.view(
+        bytes.buffer,
+        bytes.offsetInBytes + head + 12,
+        payloadLen,
+      );
+      _framePendingOffset += total;
 
       if (msgType == _msgTransport) {
         _drainMux(payload);
@@ -1021,58 +1216,98 @@ class RelayService {
 
   /// Envelope bytes not yet consumed as complete mux envelopes
   /// (envelopes from the laptop can straddle frame boundaries).
-  final List<int> _muxPending = [];
+  /// Envelope bytes not yet consumed as complete mux envelopes
+  /// (envelopes from the laptop can straddle frame boundaries).
+  ///
+  /// Same consumed-offset layout as [_framePending]: the old
+  /// `List<int>` + `removeRange` shifted the remaining envelopes on
+  /// EVERY frame, which is the O(n²) tail a busy relay transfer
+  /// produced. Envelopes are now handed to the cipher as a view.
+  final BytesBuilder _muxPending = BytesBuilder();
+  var _muxPendingOffset = 0;
 
   void _drainMux(Uint8List payload) {
-    _muxPending.addAll(payload);
+    if (payload.isEmpty) return;
 
-    while (_muxPending.length >= 7) {
-      final type = _muxPending[0];
-      final lenLo = _muxPending[5];
-      final lenHi = _muxPending[6];
+    _muxPending.add(payload);
+
+    var bytes = _muxPendingBytes();
+
+    while (bytes.length - _muxPendingOffset >= 7) {
+      final type = bytes[_muxPendingOffset];
+      final lenLo = bytes[_muxPendingOffset + 5];
+      final lenHi = bytes[_muxPendingOffset + 6];
       final envLen = (lenLo << 8) | lenHi;
 
-      if (_muxPending.length < 7 + envLen) break;
+      if (bytes.length - _muxPendingOffset < 7 + envLen) break;
 
-      final streamId = (_muxPending[1] << 24) |
-          (_muxPending[2] << 16) |
-          (_muxPending[3] << 8) |
-          _muxPending[4];
+      final streamId = (bytes[_muxPendingOffset + 1] << 24) |
+          (bytes[_muxPendingOffset + 2] << 16) |
+          (bytes[_muxPendingOffset + 3] << 8) |
+          bytes[_muxPendingOffset + 4];
 
-      final data = Uint8List.fromList(_muxPending.sublist(7, 7 + envLen));
-      _muxPending.removeRange(0, 7 + envLen);
+      final data = Uint8List.view(
+        bytes.buffer,
+        bytes.offsetInBytes + _muxPendingOffset + 7,
+        envLen,
+      );
+      _muxPendingOffset += 7 + envLen;
 
       final pending = _pendingStreams[streamId];
       if (pending == null) {
-        debugPrint('[RELAY] Received mux envelope for unknown stream $streamId (type=$type, len=$envLen)');
+        _relayTrace(
+            '[RELAY] Received mux envelope for unknown stream $streamId (type=$type, len=$envLen)');
         continue;
       }
 
       if (type == _muxData) {
-        debugPrint('[RELAY] Received DATA for stream $streamId (encrypted len=${data.length})');
+        _relayTrace(
+            '[RELAY] Received DATA for stream $streamId (encrypted len=${data.length})');
         // Unwrap the laptop's E2E payload (relay fix #1). Anything
         // that fails the integrity check kills the tunnel: the frames
         // we have seen can no longer be trusted.
         final Uint8List plaintext;
 
         try {
-          plaintext = RelayE2e.decrypt(_e2eKey!, data);
-          debugPrint('[RELAY] Decrypted stream $streamId (plaintext len=${plaintext.length})');
+          plaintext = _e2eCipher!.decrypt(data);
         } catch (e) {
-          debugPrint('[RELAY] E2E decrypt FAILED for stream $streamId: $e');
+          _relayTrace(
+              '[RELAY] E2E decrypt FAILED for stream $streamId: $e');
           _shutdown();
           return;
         }
 
         pending.feed(plaintext);
       } else if (type == _muxHalfClose) {
-        debugPrint('[RELAY] Received HALF_CLOSE for stream $streamId');
+        _relayTrace('[RELAY] Received HALF_CLOSE for stream $streamId');
         pending.close();
       } else if (type == _muxAbort) {
-        debugPrint('[RELAY] Received ABORT for stream $streamId');
+        _relayTrace('[RELAY] Received ABORT for stream $streamId');
         pending.fail('stream aborted');
       }
     }
+
+    if (bytes.length - _muxPendingOffset == 0) {
+      _muxPending.clear();
+      _muxPendingOffset = 0;
+    }
+  }
+
+  /// Same one-copy-per-socket-chunk view as [_framePendingBytes]: hands
+  /// out the unconsumed envelopes and compacts the offset back to 0.
+  Uint8List _muxPendingBytes() {
+    if (_muxPendingOffset == 0) return _muxPending.toBytes();
+    final full = _muxPending.toBytes();
+    final remaining = full.length - _muxPendingOffset;
+    final view = Uint8List.view(
+      full.buffer,
+      full.offsetInBytes + _muxPendingOffset,
+      remaining,
+    );
+    _muxPending.clear();
+    _muxPendingOffset = 0;
+    _muxPending.add(view);
+    return view;
   }
 
   void _muxSend(Socket socket, int streamId, int type, List<int>? data) {
@@ -1432,7 +1667,7 @@ class RelayService {
     final server = _proxyServer;
     _proxyServer = null;
 
-    _e2eKey = null;
+    _e2eCipher = null;
     _relayHost = null;
     _relayPort = null;
     _relayFingerprint = null;
@@ -1510,7 +1745,12 @@ class _StreamCompleter {
   final _head = Completer<_ResponseHead>();
   final _body = StreamController<Uint8List>();
   var _headDone = false;
-  final _buffer = BytesBuilder();
+  var _buffer = BytesBuilder();
+
+  /// Bytes of the head already searched for the blank line. A 4-byte
+  /// delimiter can straddle a socket chunk, so the overlap is kept.
+  static const int _headScanOverlap = 3;
+  var _scanned = 0;
 
   _ResponseHead? _parsedHead;
 
@@ -1518,8 +1758,11 @@ class _StreamCompleter {
 
   Stream<Uint8List> bodyStream() => _body.stream;
 
+  _ResponseHead? get parsedHead => _parsedHead;
+
+  bool get headersParsed => _headDone;
+
   void feed(Uint8List chunk) {
-    debugPrint('[RELAY] _StreamCompleter.feed streamId: chunk len=${chunk.length}, headDone=$_headDone');
     if (_headDone) {
       _body.add(chunk);
       return;
@@ -1527,16 +1770,27 @@ class _StreamCompleter {
 
     _buffer.add(chunk);
     final raw = _buffer.takeBytes();
+    _buffer = BytesBuilder();
 
-    final split = _findHeaderEnd(raw);
+    final split = _findHeaderEnd(raw, _scanned);
 
     if (split == null) {
-      _buffer.add(raw);
+      // Keep the tail that can still start a delimiter: the next
+      // search resumes there instead of rescanning the whole head.
+      if (raw.length > _headScanOverlap) {
+        _scanned = raw.length - _headScanOverlap;
+        _buffer.add(Uint8List.sublistView(raw, _scanned));
+      } else {
+        _scanned = 0;
+        _buffer.add(raw);
+      }
       return;
     }
 
+    _scanned = split;
+
     final headBytes = raw.sublist(0, split);
-    final rest = raw.sublist(split);
+    final rest = Uint8List.sublistView(raw, split);
 
     final text = utf8.decode(headBytes, allowMalformed: true);
     final lines = text.split('\r\n');
@@ -1561,7 +1815,9 @@ class _StreamCompleter {
 
     _parsedHead = _ResponseHead(status, headers);
     _headDone = true;
-    debugPrint('[RELAY] _StreamCompleter parsed HEAD: status=$status, headers=$headers');
+    _relayTrace(
+        '[RELAY] _StreamCompleter parsed HEAD: status=$status');
+    _relayTracemap('[RELAY] _StreamCompleter parsed HEAD: headers', headers);
 
     if (rest.isNotEmpty) {
       _body.add(rest);
@@ -1585,8 +1841,8 @@ class _StreamCompleter {
     _body.close();
   }
 
-  static int? _findHeaderEnd(Uint8List raw) {
-    for (var i = 0; i + 3 < raw.length; i++) {
+  static int? _findHeaderEnd(Uint8List raw, int from) {
+    for (var i = from; i + 3 < raw.length; i++) {
       if (raw[i] == 13 &&
           raw[i + 1] == 10 &&
           raw[i + 2] == 13 &&
@@ -1595,6 +1851,12 @@ class _StreamCompleter {
       }
     }
     return null;
+  }
+}
+
+void _relayTracemap(String prefix, Map<String, List<String>> map) {
+  if (kDebugMode && _relayTraceEnabled) {
+    debugPrint('$prefix=$map');
   }
 }
 

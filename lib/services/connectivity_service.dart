@@ -509,6 +509,26 @@ class ConnectivityService with WidgetsBindingObserver {
         return;
       }
 
+      // P0-2: a probe timeout is not a verdict. If the laptop sent
+      // anything within the evidence window - a chunk of the transfer in
+      // progress, a health answer, an upload ack - it is alive, and the
+      // probe simply lost a race it was allowed to lose. Escalating here
+      // would run a LAN sweep and a full resolution against the very link
+      // that is carrying the transfer, and end in "laptop offline" for a
+      // laptop that never left. Re-check next tick instead.
+      if (ApiService.shouldHoldOffOfflineVerdict) {
+        ApiService.reconnecting.value = true;
+
+        if (kDebugMode) {
+          debugPrint(
+            'MY CLOUD: Periodic probe timed out while laptop evidence is '
+            'fresh; holding off the offline verdict.',
+          );
+        }
+
+        return;
+      }
+
       if (kDebugMode) {
         debugPrint('MY CLOUD: Periodic probe failed; escalating to resolve.');
       }
