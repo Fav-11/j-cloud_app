@@ -571,7 +571,7 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                         Text(
                           '${_getGreeting()}, $username',
                           style: const TextStyle(
-                            color: AppColors.accent,
+                            color: AppColors.textPrimary,
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
                             letterSpacing: 1.3,
@@ -1215,7 +1215,8 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
         // segment of the canonical absolute path, which is the real
         // folder name on disk and matches the same value the Files tab
         // resolves through is_path_allowed().
-        final segments = itemPath.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty);
+        final segments =
+            itemPath.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty);
         final folderName = segments.isEmpty ? '' : segments.last;
 
         if (alias.toLowerCase() == category.toLowerCase() ||
