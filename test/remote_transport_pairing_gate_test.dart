@@ -419,4 +419,78 @@ void main() {
           reason: 'the Quick Tunnel tile must not open a relay session');
     });
   });
+
+  group('a failed manual tile says why', () {
+    void paired() {
+      ApiService.setAuthStateForTesting(
+        onlineToken: 'online-access-token',
+        localToken: 'local-token-1',
+      );
+      ApiService.setLocalAddressForTesting(null);
+    }
+
+    testWidgets('Quick Tunnel with no published address names the address',
+        (tester) async {
+      paired();
+      client.ok(
+        _devicesPath,
+        <String, dynamic>{'devices': <Map<String, dynamic>>[]},
+        _onlineHost,
+      );
+
+      await ApiService.selectConnectionMethod(ConnectionMethod.quickTunnel);
+
+      expect(ApiService.quickTunnelFailure, isNotNull,
+          reason: 'the tile must not show a bare Failed');
+      expect(ApiService.quickTunnelFailure, contains('Quick Tunnel address'));
+      expect(ApiService.connectionMode, 'offline');
+    });
+
+    testWidgets('Quick Tunnel that does not answer says it did not answer',
+        (tester) async {
+      paired();
+      client.ok(_devicesPath, _devicesResponse, _onlineHost);
+      client.fail(
+        _healthPath,
+        const SocketException('tunnel unreachable'),
+        _tunnelHost,
+      );
+
+      await ApiService.selectConnectionMethod(ConnectionMethod.quickTunnel);
+
+      expect(ApiService.quickTunnelFailure, isNotNull);
+      expect(ApiService.quickTunnelFailure, contains('Quick Tunnel did not answer'));
+      expect(ApiService.connectionMode, 'offline');
+    });
+
+    testWidgets('Relay with no session names the missing relay connection',
+        (tester) async {
+      paired();
+
+      await ApiService.selectConnectionMethod(ConnectionMethod.relay);
+
+      expect(relayEnsures, 1, reason: 'the relay tile did try');
+      expect(ApiService.relayFailure, isNotNull,
+          reason: 'the tile must not show a bare Failed');
+      expect(ApiService.relayFailure, contains('relay connection'));
+      expect(ApiService.connectionMode, 'offline');
+    });
+
+    testWidgets('Relay that does not answer says it did not answer',
+        (tester) async {
+      paired();
+      relaySucceeds();
+      client.fail(
+        _healthPath,
+        const SocketException('relay proxy unreachable'),
+        _relayHost,
+      );
+
+      await ApiService.selectConnectionMethod(ConnectionMethod.relay);
+
+      expect(ApiService.relayFailure, isNotNull);
+      expect(ApiService.relayFailure, contains('relay did not answer'));
+      expect(ApiService.connectionMode, 'offline');
+    });
+  });
 }

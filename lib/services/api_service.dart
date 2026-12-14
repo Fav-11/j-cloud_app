@@ -426,7 +426,7 @@ class ApiService {
     _baseUrl = 'http://127.0.0.1:8000';
     _onlineBaseUrl = defaultOnlineBaseUrl;
 
-    _connectionMode = 'offline';
+    _setConnectionMode('offline');
     _selectedMethod = null;
     _switchInProgress = false;
     _lanFailure = null;
@@ -805,7 +805,7 @@ class ApiService {
 
   @visibleForTesting
   static void setConnectionModeForTesting(String mode) {
-    _connectionMode = mode;
+    _setConnectionMode(mode);
   }
 
   /// Set when the last refresh failed because the online service
@@ -834,6 +834,40 @@ class ApiService {
   static String? _localAddress;
   static String? _remoteAddress;
   static String _connectionMode = 'offline';
+
+  /// Bumped whenever the active transport may have changed (mode, base URL
+  /// or the method it maps to). The HomeTab card and the manual connection
+  /// tiles both listen to this, so neither can show a state the service does
+  /// not have: one source of truth, one notification.
+  static final ValueNotifier<int> connectionStateChanges =
+      ValueNotifier<int>(0);
+
+  static void _setConnectionMode(String mode) {
+    _connectionMode = mode;
+    connectionStateChanges.value++;
+  }
+
+  /// The transport actually in use right now, or null when offline.
+  ///
+  /// This is the single derivation the card, the tiles and [connectionType]
+  /// all read; it mirrors the base URL the requests really go to.
+  static ConnectionMethod? get activeConnectionMethod {
+    switch (_connectionMode) {
+      case 'local':
+        return ConnectionMethod.lan;
+      case 'remote':
+        if (_baseUrl.startsWith('https://')) {
+          return ConnectionMethod.quickTunnel;
+        }
+        if (_baseUrl.startsWith('http://127.0.0.1') ||
+            _baseUrl.startsWith('http://localhost')) {
+          return ConnectionMethod.relay;
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
 
   /// The method the user most recently asked to connect via, or null when
   /// no manual selection has been made.
@@ -1038,11 +1072,13 @@ class ApiService {
       case 'local':
         return 'LAN';
       case 'remote':
-        // Check if using Cloudflare tunnel (https) or relay (local proxy)
-        if (_baseUrl.startsWith('https://')) {
+        // One derivation with the tiles: only a transport that
+        // [activeConnectionMethod] can name gets its own label.
+        final method = activeConnectionMethod;
+        if (method == ConnectionMethod.quickTunnel) {
           return 'QUICK TUNNEL';
-        } else if (_baseUrl.startsWith('http://127.0.0.1') ||
-            _baseUrl.startsWith('http://localhost')) {
+        }
+        if (method == ConnectionMethod.relay) {
           return 'RELAY';
         }
         return 'REMOTE';
@@ -1674,7 +1710,7 @@ class ApiService {
 
     // LAN recovered: switch back to it.
     _baseUrl = _localAddress!;
-    _connectionMode = 'local';
+    _setConnectionMode('local');
     _markMethodConnected('local');
 
     // Shut down the now-unnecessary relay session.
@@ -2034,7 +2070,7 @@ class ApiService {
             );
           }
 
-          _connectionMode = 'local';
+          _setConnectionMode('local');
           _markMethodConnected('local');
 
           // E: only now that LAN is established AND selected is the
@@ -2102,7 +2138,7 @@ class ApiService {
             );
           }
 
-          _connectionMode = 'local';
+          _setConnectionMode('local');
           _markMethodConnected('local');
 
           await _saveLocalAddress(
@@ -2140,7 +2176,7 @@ class ApiService {
           'transport.',
         );
 
-        _connectionMode = 'offline';
+        _setConnectionMode('offline');
         reconnecting.value = false;
         connectionRestored.value = false;
 
@@ -2159,7 +2195,7 @@ class ApiService {
           'Remote access unavailable. Premium subscription required.',
         );
 
-        _connectionMode = 'offline';
+        _setConnectionMode('offline');
 
         // F5: keep the restore flag false while the phone is offline.
         connectionRestored.value = false;
@@ -2207,7 +2243,7 @@ class ApiService {
       if (remoteUrl != null) {
         _baseUrl = remoteUrl;
         _remoteAddress = remoteUrl;
-        _connectionMode = 'remote';
+        _setConnectionMode('remote');
         _markMethodConnected('remote');
 
         // Persist only a URL that just answered: a dead relay loopback
@@ -2261,7 +2297,7 @@ class ApiService {
         return false;
       }
 
-      _connectionMode = 'offline';
+      _setConnectionMode('offline');
       reconnecting.value = false;
 
       // F5: nothing connected this time; down-grade the flag so the
@@ -2379,7 +2415,7 @@ class ApiService {
       }
       if (works) {
         _baseUrl = _localAddress!;
-        _connectionMode = 'local';
+        _setConnectionMode('local');
         _markMethodConnected('local');
         await _saveLocalAddress(_localAddress!);
         AppLog.i('ApiService', 'Manual LAN via saved address.');
@@ -2394,7 +2430,7 @@ class ApiService {
     if (discovered != null) {
       _localAddress = discovered;
       _baseUrl = discovered;
-      _connectionMode = 'local';
+      _setConnectionMode('local');
       _markMethodConnected('local');
       await _saveLocalAddress(discovered);
       AppLog.i('ApiService', 'Manual LAN via discovery: $discovered');
@@ -2418,6 +2454,8 @@ class ApiService {
     final relayUrl = await RelayService.ensureRelayBaseUrl();
     if (relayUrl == null || relayUrl.isEmpty) {
       AppLog.w('ApiService', 'Manual Relay: no relay URL.');
+      _relayFailure = 'No relay connection is ready yet. '
+          'Check the laptop is on and online, then try again.';
       return false;
     }
 
@@ -2425,7 +2463,7 @@ class ApiService {
     if (works) {
       _remoteAddress = relayUrl;
       _baseUrl = relayUrl;
-      _connectionMode = 'remote';
+      _setConnectionMode('remote');
       _markMethodConnected('remote');
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('remote_address', relayUrl);
@@ -2434,6 +2472,8 @@ class ApiService {
     }
 
     AppLog.w('ApiService', 'Manual Relay: health check failed.');
+    _relayFailure = 'The relay did not answer. '
+        'Check the laptop is on and online, then try again.';
     return false;
   }
 
@@ -2452,6 +2492,8 @@ class ApiService {
     final tunnelUrl = await _fetchTunnelAddress();
     if (tunnelUrl == null || tunnelUrl.isEmpty) {
       AppLog.w('ApiService', 'Manual Quick Tunnel: no tunnel URL.');
+      _quickTunnelFailure = 'The laptop has no Quick Tunnel address yet. '
+          'Turn on remote access in the laptop app, then try again.';
       return false;
     }
 
@@ -2459,7 +2501,7 @@ class ApiService {
     if (works) {
       _remoteAddress = tunnelUrl;
       _baseUrl = tunnelUrl;
-      _connectionMode = 'remote';
+      _setConnectionMode('remote');
       _markMethodConnected('remote');
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('remote_address', tunnelUrl);
@@ -2468,6 +2510,8 @@ class ApiService {
     }
 
     AppLog.w('ApiService', 'Manual Quick Tunnel: health check failed.');
+    _quickTunnelFailure = 'The Quick Tunnel did not answer. '
+        'Check the laptop is on and online, then try again.';
     return false;
   }
 
@@ -2526,6 +2570,9 @@ class ApiService {
         _setMethodState(m, ManualConnectionStatus.available, null);
       }
     }
+    // A transport switch can keep the mode at 'remote' while the base URL
+    // changes; the mode setter would not fire, so notify the listeners here.
+    connectionStateChanges.value++;
   }
 
 // ------------------------------------------------------------
@@ -3012,7 +3059,7 @@ class ApiService {
     _subscriptionCanBuyPremium = true;
 
     _remoteAddress = null;
-    _connectionMode = 'offline';
+    _setConnectionMode('offline');
 
     // The plan cache belongs to the session that produced it.
     _subscriptionLastData = null;
@@ -5753,7 +5800,7 @@ class ApiService {
         await _saveLocalAddress(base);
 
         _baseUrl = base;
-        _connectionMode = 'local';
+        _setConnectionMode('local');
         _markMethodConnected('local');
         notificationConnectionChecks.value++;
 
@@ -6283,7 +6330,7 @@ class ApiService {
       await _saveLocalAddress(base);
 
       _baseUrl = base;
-      _connectionMode = 'local';
+      _setConnectionMode('local');
       _markMethodConnected('local');
       notificationConnectionChecks.value++;
 

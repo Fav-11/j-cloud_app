@@ -49,7 +49,6 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
 
   Timer? _systemInfoTimer;
   Timer? _connectionTypeTimer;
-  String _connectionType = 'UNKNOWN';
   int? _connectionLatency;
 
   @override
@@ -64,6 +63,11 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
     // leaving the offline placeholders on screen until a manual action.
     ApiService.connectionRestored.addListener(_onConnectionRestored);
 
+    // One source of truth: the card and the connection tiles both read
+    // ApiService and rebuild on its transition notification, so a drop or
+    // a transport switch shows up on both without the 15 s poll.
+    ApiService.connectionStateChanges.addListener(_onConnectionStateChanged);
+
     // Periodic system info refresh when connected. The previous data
     // stays on screen during each refresh.
     _systemInfoTimer = Timer.periodic(_systemInfoRefreshInterval, (_) {
@@ -72,7 +76,8 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
       }
     });
 
-    // Periodic connection type and latency update (every 15 seconds)
+    // Periodic latency update (every 15 seconds). The type badge is read
+    // from ApiService during build, so it never waits for this tick.
     _connectionTypeTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (mounted && ApiService.isConnected) {
         _updateConnectionType();
@@ -86,6 +91,8 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
     _systemInfoTimer?.cancel();
     _connectionTypeTimer?.cancel();
     ApiService.connectionRestored.removeListener(_onConnectionRestored);
+    ApiService.connectionStateChanges
+        .removeListener(_onConnectionStateChanged);
     _sysInfo.dispose();
 
     super.dispose();
@@ -141,17 +148,25 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
   }
 
   Future<void> _updateConnectionType() async {
-    final type = ApiService.connectionType;
     int? latency;
     if (ApiService.isConnected) {
       latency = await ApiService.measureConnectionLatency();
     }
     if (mounted) {
       setState(() {
-        _connectionType = type;
         _connectionLatency = latency;
       });
     }
+  }
+
+  void _onConnectionStateChanged() {
+    if (!mounted) return;
+
+    // The type badge and the tiles read ApiService during build, so a
+    // rebuild is all they need. Latency stays on its own 15 s cadence: a
+    // measurement here would re-enter the service on every transition
+    // (including a failed probe that marks the link offline).
+    setState(() {});
   }
 
   void _onConnectionRestored() {
@@ -393,6 +408,7 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
   /// Builds the connection type row with type, status, and latency.
   Widget _buildConnectionTypeRow() {
     final isConnected = ApiService.isConnected;
+    final connectionType = ApiService.connectionType;
 
     // Determine status color
     Color statusColor;
@@ -420,7 +436,7 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                 border: Border.all(color: statusColor, width: 1),
               ),
               child: Text(
-                _connectionType,
+                connectionType,
                 style: TextStyle(
                   color: statusColor,
                   fontSize: 10,
@@ -593,7 +609,7 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Icon(
-                              _getConnectionIcon(_connectionType),
+                              _getConnectionIcon(ApiService.connectionType),
                               color: AppColors.accent,
                               size: 23,
                             ),
@@ -1317,10 +1333,21 @@ class _ConnectionMethodTile extends StatelessWidget {
     return ValueListenableBuilder<ManualConnectionState>(
       valueListenable: _notifierFor(method),
       builder: (context, state, _) {
-        final isConnecting = state.status == ManualConnectionStatus.connecting;
-        final isConnected = state.status == ManualConnectionStatus.connected;
-        final isFailed = state.status == ManualConnectionStatus.failed;
-        final isUnavailable =
+        // The tile's green state is not an attempt outcome: it is true only
+        // while ApiService says this method is the live transport. A dead
+        // link therefore cannot leave a tile green, and a failed re-tap of
+        // the live transport cannot turn it red. The notifier still owns
+        // the in-flight and failure detail.
+        final isLive = ApiService.isConnected &&
+            ApiService.activeConnectionMethod == method;
+        final isConnecting =
+            state.status == ManualConnectionStatus.connecting;
+        final isConnected = isLive && !isConnecting;
+        final isFailed = !isLive &&
+            !isConnecting &&
+            state.status == ManualConnectionStatus.failed;
+        final isUnavailable = !isLive &&
+            !isConnecting &&
             state.status == ManualConnectionStatus.unavailable;
 
         final Color borderColor;
