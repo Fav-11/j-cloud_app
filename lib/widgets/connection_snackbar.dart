@@ -248,8 +248,7 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
         return FloatingSnackbar(
           key: const ValueKey('connection_snackbar_laptop'),
           title: 'Laptop offline',
-          message: 'Your laptop is unreachable. '
-              'Files and file actions are unavailable until you reconnect.',
+          message: 'Your laptop is unreachable. ',
           icon: LucideIcons.wifiOff,
           onDismiss: _dismiss,
           addStatusBarInset: false,
@@ -258,8 +257,7 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
         return FloatingSnackbar(
           key: const ValueKey('connection_snackbar_reconnecting'),
           title: 'Reconnecting…',
-          message: 'Your laptop is busy sending or receiving the transfer. '
-              'The connection is still live; this will settle on its own.',
+          message: 'Your laptop is busy. ',
           icon: LucideIcons.refreshCw,
           backgroundColor: const Color(0xFF3A2B00),
           borderColor: AppColors.warning,
@@ -272,7 +270,7 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
           key: const ValueKey('connection_snackbar_online'),
           title: 'Online service unreachable',
           message: 'j-Cloud online service is unreachable. '
-              'Some features may be limited.',
+              'check you network connection',
           icon: LucideIcons.cloudOff,
           actionLabel: widget.onRetryPressed == null ? null : 'Try again',
           onAction: widget.onRetryPressed,

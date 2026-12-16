@@ -336,8 +336,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
         title: const Text('Start a new pairing?'),
         content: const Text(
           'A pairing with your laptop did not finish. Starting again ends '
-          'that unfinished pairing. It cannot continue where it stopped, '
-          'and anything already completed is not undone.',
+          'that unfinished pairing',
         ),
         actions: [
           TextButton(
@@ -437,23 +436,19 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
               Text(
                 showBusy
                     ? 'Another pairing step is still running. Wait a moment, '
-                        'then open this screen again.'
                     : showRecovery
                         ? 'Pairing didn’t finish. Tap Resume pairing to continue.'
                         : _codeShowing
                             ? 'A 6-digit check code is now showing on your '
                                 'laptop. Type it here.'
                             : 'Make sure j-Cloud Server is running on your '
-                                'laptop and this phone is on the same Wi-Fi, '
-                                'then tap Start pairing.',
+                                'laptop and this phone is on the same Wi-Fi, ',
                 textAlign: TextAlign.center,
               ),
               if (_recoveryEnded && !showBusy) ...[
                 const SizedBox(height: 12),
                 Text(
-                  'The pairing you had halfway done is gone for good, so '
-                  'there is nothing to resume. Start pairing again whenever '
-                  'you are ready.',
+                  'The last pairing is gone start pairing again ',
                   style: const TextStyle(
                     color: Colors.orange,
                   ),
@@ -491,28 +486,28 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
               // new attempt and no stale code action.
               if (!showBusy)
                 PressableScale(
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: ElevatedButton(
-                    onPressed: _isBusy
-                        ? null
-                        : showRecovery
-                            ? _resumePairing
-                            : (_codeShowing ? _pairLaptop : _startPairing),
-                    child: _isBusy
-                        ? const CircularProgressIndicator()
-                        : Text(
-                            showRecovery
-                                ? 'RESUME PAIRING'
-                                : (_codeShowing
-                                    ? 'PAIR LAPTOP'
-                                    : 'START PAIRING'),
-                            style: TextStyle(color: AppColors.textPrimary),
-                          ),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 52,
+                    child: ElevatedButton(
+                      onPressed: _isBusy
+                          ? null
+                          : showRecovery
+                              ? _resumePairing
+                              : (_codeShowing ? _pairLaptop : _startPairing),
+                      child: _isBusy
+                          ? const CircularProgressIndicator()
+                          : Text(
+                              showRecovery
+                                  ? 'RESUME PAIRING'
+                                  : (_codeShowing
+                                      ? 'PAIR LAPTOP'
+                                      : 'START PAIRING'),
+                              style: TextStyle(color: AppColors.textPrimary),
+                            ),
+                    ),
                   ),
                 ),
-              ),
               if (showRecovery) ...[
                 const SizedBox(height: 12),
                 TextButton(

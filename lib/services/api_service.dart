@@ -924,9 +924,9 @@ class ApiService {
       case ConnectionMethod.lan:
         return 'LAN';
       case ConnectionMethod.relay:
-        return 'Remote (Relay)';
+        return 'Remote (Primary)';
       case ConnectionMethod.quickTunnel:
-        return 'Quick Tunnel';
+        return 'Remote (Secondary)';
     }
   }
 
