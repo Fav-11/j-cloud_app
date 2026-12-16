@@ -435,7 +435,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
               const SizedBox(height: 12),
               Text(
                 showBusy
-                    ? 'Another pairing step is still running. Wait a moment, '
+                    ? 'Another pairing step is still running.'
                     : showRecovery
                         ? 'Pairing didn’t finish. Tap Resume pairing to continue.'
                         : _codeShowing
@@ -448,7 +448,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
               if (_recoveryEnded && !showBusy) ...[
                 const SizedBox(height: 12),
                 Text(
-                  'The last pairing is gone start pairing again ',
+                  'The last pairing is gone. Start pairing again.',
                   style: const TextStyle(
                     color: Colors.orange,
                   ),

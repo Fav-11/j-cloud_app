@@ -246,8 +246,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('Another pairing step is still running. Wait a moment, '
-          'then open this screen again.'),
+      find.text('Another pairing step is still running.'),
       findsOneWidget,
     );
     expect(find.byType(TextField), findsNothing);

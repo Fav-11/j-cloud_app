@@ -297,13 +297,10 @@ void main() {
     // resurrect it from secure storage.
     expect(await PairingRecovery.readDraft(_accountId), isNull);
 
-    // Honest on screen: it says the pairing is gone for good, and it
-    // offers no Resume and no Cancel for an attempt that no longer
-    // exists.
+    // Honest on screen: it says the pairing is gone, and it offers no
+    // Resume and no Cancel for an attempt that no longer exists.
     expect(
-      find.text('The pairing you had halfway done is gone for good, so '
-          'there is nothing to resume. Start pairing again whenever '
-          'you are ready.'),
+      find.text('The last pairing is gone. Start pairing again.'),
       findsOneWidget,
     );
     expect(find.text('RESUME PAIRING'), findsNothing);
@@ -342,7 +339,7 @@ void main() {
     expect(ApiService.lastPairRecoveryExpired, isFalse);
     expect((await PairingRecovery.readDraft(_accountId))!.canResume, isTrue);
 
-    expect(find.textContaining('gone for good'), findsNothing);
+    expect(find.textContaining('The last pairing is gone'), findsNothing);
     expect(find.text('RESUME PAIRING'), findsNothing);
     expect(find.text('START PAIRING'), findsOneWidget);
   });

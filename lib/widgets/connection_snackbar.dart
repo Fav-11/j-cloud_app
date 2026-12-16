@@ -270,7 +270,7 @@ class _ConnectionSnackbarState extends State<ConnectionSnackbar> {
           key: const ValueKey('connection_snackbar_online'),
           title: 'Online service unreachable',
           message: 'j-Cloud online service is unreachable. '
-              'check you network connection',
+              'Check your network connection.',
           icon: LucideIcons.cloudOff,
           actionLabel: widget.onRetryPressed == null ? null : 'Try again',
           onAction: widget.onRetryPressed,
