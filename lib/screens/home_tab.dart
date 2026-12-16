@@ -1405,7 +1405,7 @@ class _ConnectionMethodTile extends StatelessWidget {
                       AppSnackBar.error(
                         ScaffoldMessenger.of(context),
                         'Remote access requires Premium. '
-                        'Upgrade your plan to use Relay or Quick Tunnel.',
+                        'Upgrade your plan to use Remote connections.',
                       );
                       return;
                     }

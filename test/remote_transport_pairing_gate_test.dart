@@ -442,7 +442,7 @@ void main() {
 
       expect(ApiService.quickTunnelFailure, isNotNull,
           reason: 'the tile must not show a bare Failed');
-      expect(ApiService.quickTunnelFailure, contains('Quick Tunnel address'));
+      expect(ApiService.quickTunnelFailure, contains('secondary remote address'));
       expect(ApiService.connectionMode, 'offline');
     });
 
@@ -459,7 +459,7 @@ void main() {
       await ApiService.selectConnectionMethod(ConnectionMethod.quickTunnel);
 
       expect(ApiService.quickTunnelFailure, isNotNull);
-      expect(ApiService.quickTunnelFailure, contains('Quick Tunnel did not answer'));
+      expect(ApiService.quickTunnelFailure, contains('secondary remote did not answer'));
       expect(ApiService.connectionMode, 'offline');
     });
 
@@ -472,7 +472,7 @@ void main() {
       expect(relayEnsures, 1, reason: 'the relay tile did try');
       expect(ApiService.relayFailure, isNotNull,
           reason: 'the tile must not show a bare Failed');
-      expect(ApiService.relayFailure, contains('relay connection'));
+      expect(ApiService.relayFailure, contains('remote connection'));
       expect(ApiService.connectionMode, 'offline');
     });
 
@@ -489,7 +489,7 @@ void main() {
       await ApiService.selectConnectionMethod(ConnectionMethod.relay);
 
       expect(ApiService.relayFailure, isNotNull);
-      expect(ApiService.relayFailure, contains('relay did not answer'));
+      expect(ApiService.relayFailure, contains('primary remote did not answer'));
       expect(ApiService.connectionMode, 'offline');
     });
   });

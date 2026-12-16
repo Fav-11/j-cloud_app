@@ -2454,7 +2454,7 @@ class ApiService {
     final relayUrl = await RelayService.ensureRelayBaseUrl();
     if (relayUrl == null || relayUrl.isEmpty) {
       AppLog.w('ApiService', 'Manual Relay: no relay URL.');
-      _relayFailure = 'No relay connection is ready yet. '
+      _relayFailure = 'No remote connection is ready yet. '
           'Check the laptop is on and online, then try again.';
       return false;
     }
@@ -2472,7 +2472,7 @@ class ApiService {
     }
 
     AppLog.w('ApiService', 'Manual Relay: health check failed.');
-    _relayFailure = 'The relay did not answer. '
+    _relayFailure = 'The primary remote did not answer. '
         'Check the laptop is on and online, then try again.';
     return false;
   }
@@ -2492,7 +2492,7 @@ class ApiService {
     final tunnelUrl = await _fetchTunnelAddress();
     if (tunnelUrl == null || tunnelUrl.isEmpty) {
       AppLog.w('ApiService', 'Manual Quick Tunnel: no tunnel URL.');
-      _quickTunnelFailure = 'The laptop has no Quick Tunnel address yet. '
+      _quickTunnelFailure = 'The laptop has no secondary remote address yet. '
           'Turn on remote access in the laptop app, then try again.';
       return false;
     }
@@ -2510,7 +2510,7 @@ class ApiService {
     }
 
     AppLog.w('ApiService', 'Manual Quick Tunnel: health check failed.');
-    _quickTunnelFailure = 'The Quick Tunnel did not answer. '
+    _quickTunnelFailure = 'The secondary remote did not answer. '
         'Check the laptop is on and online, then try again.';
     return false;
   }
