@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Phase 1 sideload update system only (Uptodown/website/other
+         stores). Lets J-Cloud hand a verified downloaded APK to
+         Android's own package installer. Deliberately absent from the
+         play flavor, which must not self-update. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+</manifest>

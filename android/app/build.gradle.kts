@@ -60,6 +60,21 @@ android {
         versionName = flutter.versionName
     }
 
+    // Phase 1 update system: both channels keep the same applicationId
+    // (com.jcloud.mycloud). The sideload flavor carries the update
+    // downloader/installer and its REQUEST_INSTALL_PACKAGES permission;
+    // the play flavor has neither and will use Play In-App Updates in a
+    // later phase. Release builds use --flavor sideload.
+    flavorDimensions += "channel"
+    productFlavors {
+        create("sideload") {
+            dimension = "channel"
+        }
+        create("play") {
+            dimension = "channel"
+        }
+    }
+
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {

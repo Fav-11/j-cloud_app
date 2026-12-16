@@ -32,6 +32,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "share" -> share(path, result)
                     "saveAs" -> saveAs(path, result)
+                    "installApk" -> InstallBridge.installApk(this, path, result)
                     else -> result.notImplemented()
                 }
             }

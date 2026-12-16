@@ -39,6 +39,10 @@ class RootShell extends StatefulWidget {
 class _RootShellState extends State<RootShell> {
   int _currentIndex = 0;
 
+  /// Mirrors the visible tab so Settings can re-check for an app update
+  /// each time its tab is opened. Only [SettingsTab] listens today.
+  final ValueNotifier<int> _activeTab = ValueNotifier<int>(0);
+
   /// Drives the tab pages. Swipes and bottom-bar taps both move this
   /// controller, so the two navigation paths always stay in sync.
   final PageController _pageController = PageController();
@@ -72,7 +76,7 @@ class _RootShellState extends State<RootShell> {
       case 2:
         return const TransfersScreen();
       case 3:
-        return const SettingsTab();
+        return SettingsTab(activeTab: _activeTab);
       default:
         return const HomeTab();
     }
@@ -81,6 +85,7 @@ class _RootShellState extends State<RootShell> {
   /// Side effects that belong to opening [index]. Both navigation paths
   /// (swipe and tap) end up here, so they behave identically.
   void _activateTab(int index) {
+    if (_activeTab.value != index) _activeTab.value = index;
     final wasVisited = _visitedTabs.contains(index);
 
     if (index == 1) {
@@ -151,6 +156,7 @@ class _RootShellState extends State<RootShell> {
   @override
   void dispose() {
     _pageController.dispose();
+    _activeTab.dispose();
     super.dispose();
   }
 

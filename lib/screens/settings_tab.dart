@@ -1,4 +1,5 @@
 // lib/screens/settings_tab.dart
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -10,6 +11,7 @@ import '../services/transfer_history_store.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_snack_bar.dart';
+import '../widgets/app_update_card.dart';
 import '../widgets/delayed_spinner.dart';
 import '../widgets/restart_laptop_server_tile.dart';
 import 'subscription_screen.dart';
@@ -46,7 +48,11 @@ Future<bool> deleteAccountAndClearTransferHistory({
 }
 
 class SettingsTab extends StatefulWidget {
-  const SettingsTab({super.key});
+  const SettingsTab({super.key, this.activeTab});
+
+  /// RootShell's current tab index; forwarded to the update card so it
+  /// re-checks whenever the Settings tab becomes visible.
+  final ValueListenable<int>? activeTab;
 
   @override
   State<SettingsTab> createState() => _SettingsTabState();
@@ -1209,6 +1215,19 @@ class _SettingsTabState extends State<SettingsTab> {
                     }
                   },
                 ),
+                const SizedBox(height: AppSpacing.xxl),
+
+                // Phase 1 Android update system (sideload builds).
+                const Text(
+                  'App update',
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                AppUpdateCard(activeTab: widget.activeTab),
                 const SizedBox(height: AppSpacing.xxl),
 
                 // F6: lid choice and Wake-on-LAN.

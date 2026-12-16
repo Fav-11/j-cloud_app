@@ -88,6 +88,8 @@ class SharedFileProvider : ContentProvider() {
         fun mimeFor(name: String): String {
             val ext = name.substringAfterLast('.', "").lowercase()
             if (ext.isEmpty()) return "application/octet-stream"
+            // Explicit: an OEM MIME table gap must never mislabel an APK.
+            if (ext == "apk") return "application/vnd.android.package-archive"
             return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: "application/octet-stream"
         }
