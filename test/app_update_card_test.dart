@@ -153,4 +153,64 @@ void main() {
     );
     expect(find.text('Update'), findsNothing);
   });
+
+  // Real service, real bootstrap: the flavor's answer decides what the
+  // card offers, so a play build is caught before the bytes are fetched.
+  testWidgets(
+      'a build whose flavor says false shows the Play-managed copy '
+      'and never fetches the release', (tester) async {
+    var fetches = 0;
+    final service = AppUpdateService(
+      readInstalledVersion: () async => const AppVersion('1.0.0', 1),
+      fetchRelease: () async {
+        fetches++;
+        return _info();
+      },
+      // Stands in for the play flavor's InstallBridge.supportsSelfUpdate.
+      supportsSelfUpdate: () async => false,
+    );
+    addTearDown(service.dispose);
+
+    await tester.pumpWidget(_wrap(AppUpdateCard(service: service)));
+    await tester.pumpAndSettle();
+
+    expect(service.updatesSupported, isFalse);
+    expect(
+      find.text('Updates for this build are managed by Google Play.'),
+      findsOneWidget,
+    );
+    expect(find.text('Update'), findsNothing);
+    expect(find.text('A new version of J-Cloud is available.'), findsNothing);
+    expect(find.textContaining('Version 1.0'), findsNothing);
+
+    // The gate held before the manifest was ever requested.
+    expect(fetches, 0);
+    expect(service.phase, AppUpdatePhase.idle);
+  });
+
+  testWidgets('a build whose flavor says true still offers the update',
+      (tester) async {
+    var fetches = 0;
+    final service = AppUpdateService(
+      readInstalledVersion: () async => const AppVersion('1.0.0', 1),
+      fetchRelease: () async {
+        fetches++;
+        return _info();
+      },
+      supportsSelfUpdate: () async => true,
+    );
+    addTearDown(service.dispose);
+
+    await tester.pumpWidget(_wrap(AppUpdateCard(service: service)));
+    await tester.pumpAndSettle();
+
+    expect(service.updatesSupported, isTrue);
+    expect(fetches, 1);
+    expect(
+      find.text('Updates for this build are managed by Google Play.'),
+      findsNothing,
+    );
+    expect(find.text('Update available'), findsOneWidget);
+    expect(find.text('Update'), findsOneWidget);
+  });
 }

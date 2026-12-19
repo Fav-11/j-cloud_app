@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
                     "share" -> share(path, result)
                     "saveAs" -> saveAs(path, result)
                     "installApk" -> InstallBridge.installApk(this, path, result)
+                    "supportsSelfUpdate" -> InstallBridge.supportsSelfUpdate(result)
                     else -> result.notImplemented()
                 }
             }

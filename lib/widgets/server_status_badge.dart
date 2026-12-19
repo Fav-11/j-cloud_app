@@ -23,6 +23,12 @@ enum ServerStatus {
   /// was revoked, or the plan does not cover the request. Reachable is
   /// not the same as usable, and the user needs to know which.
   blocked,
+
+  /// The laptop answered and is reachable, but its My Cloud online sign-in
+  /// is unavailable right now (internet down / token refresh inconclusive).
+  /// This is a degraded state, not OFFLINE: the laptop is still serving on
+  /// LAN and the wake button must not appear.
+  cloudOffline,
 }
 
 class ServerStatusBadge extends StatelessWidget {
@@ -44,6 +50,8 @@ class ServerStatusBadge extends StatelessWidget {
         return AppColors.danger;
       case ServerStatus.blocked:
         return AppColors.warning;
+      case ServerStatus.cloudOffline:
+        return AppColors.warning;
       case ServerStatus.checking:
         return AppColors.textTertiary;
     }
@@ -57,6 +65,8 @@ class ServerStatusBadge extends StatelessWidget {
         return 'OFFLINE';
       case ServerStatus.blocked:
         return 'BLOCKED';
+      case ServerStatus.cloudOffline:
+        return 'BAD NETWORK CONNECTION';
       case ServerStatus.checking:
         return 'CHECKING';
     }

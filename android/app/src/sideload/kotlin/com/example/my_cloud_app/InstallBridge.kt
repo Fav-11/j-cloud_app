@@ -92,4 +92,16 @@ object InstallBridge {
             result.error("install_unavailable", "Android refused to open the installer.", null)
         }
     }
+
+    /**
+     * True: this flavor is the only one carrying REQUEST_INSTALL_PACKAGES
+     * and the installer path above.
+     *
+     * Dart asks this before it offers a download, so a build command with
+     * a wrong --dart-define cannot advertise an install this flavor can
+     * actually perform.
+     */
+    fun supportsSelfUpdate(result: MethodChannel.Result) {
+        result.success(true)
+    }
 }

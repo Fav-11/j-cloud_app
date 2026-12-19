@@ -186,6 +186,10 @@ class SystemInfo {
   final String os;
   final bool reactivationRequired;
   final String deviceId;
+  /// `"ok"` when the laptop's online sign-in is reachable, `"unavailable"`
+  /// when the laptop answered on LAN but its online sign-in cannot be
+  /// verified right now (internet down / token refresh inconclusive).
+  final String onlineSignin;
   final CpuInfo cpu;
   final RamInfo ram;
   final List<DiskInfo> disk;
@@ -197,6 +201,7 @@ class SystemInfo {
     required this.os,
     required this.reactivationRequired,
     required this.deviceId,
+    required this.onlineSignin,
     required this.cpu,
     required this.ram,
     required this.disk,
@@ -210,6 +215,7 @@ class SystemInfo {
       os: json['os'] ?? 'Unknown',
       reactivationRequired: json['reactivation_required'] ?? false,
       deviceId: json['device_id'] ?? '',
+      onlineSignin: json['online_signin'] ?? 'ok',
       cpu: CpuInfo.fromJson(json['cpu'] ?? {}),
       ram: RamInfo.fromJson(json['ram'] ?? {}),
       disk: (json['disk'] as List<dynamic>? ?? [])
@@ -226,6 +232,7 @@ class SystemInfo {
       'os': os,
       'reactivation_required': reactivationRequired,
       'device_id': deviceId,
+      'online_signin': onlineSignin,
       'cpu': cpu.toJson(),
       'ram': ram.toJson(),
       'disk': disk.map((e) => e.toJson()).toList(),

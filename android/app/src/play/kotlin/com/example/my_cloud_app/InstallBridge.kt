@@ -16,4 +16,16 @@ object InstallBridge {
             null
         )
     }
+
+    /**
+     * False: this flavor has no REQUEST_INSTALL_PACKAGES permission and no
+     * installer path, so the Dart gate must not offer a download at all.
+     *
+     * Reporting the truth from the flavor is what keeps the stub above a
+     * last line of defence instead of the only one: without it a Play
+     * build downloads the APK before it is told it cannot install it.
+     */
+    fun supportsSelfUpdate(result: MethodChannel.Result) {
+        result.success(false)
+    }
 }

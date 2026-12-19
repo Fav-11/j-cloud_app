@@ -134,7 +134,17 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
 
     if (!mounted) return;
 
-    final hasPayload = result.isSuccess || _sysInfo.value == null;
+    // Publish the result unless this is a background refresh that failed
+    // and we already have a payload to keep on screen. The offline
+    // short-circuit in _refreshData plants an unreachable placeholder;
+    // any real probe result (even a failure) must replace it with the
+    // actual answer (e.g. cloudOffline for a 503). Only the first failed
+    // load shows the error card — after that, failed refreshes keep the
+    // last payload visible.
+    final hasPayload = result.isSuccess ||
+        _sysInfo.value == null ||
+        (_sysInfo.value!.failure?.kind == FailureKind.unreachable &&
+            _sysInfo.value!.failure?.scope == ApiScope.laptop);
 
     if (hasPayload) {
       _sysInfo.value = result;
@@ -291,7 +301,16 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
     // No answer yet: the first probe is still running.
     if (result == null) return ServerStatus.checking;
 
-    if (result.isSuccess) return ServerStatus.online;
+    if (result.isSuccess) {
+      // The laptop answered 200 but its online sign-in may be degraded
+      // (internet down / token refresh inconclusive). That is cloudOffline,
+      // not offline: the laptop is still serving on LAN, so the wake button
+      // must not appear and the live connection type row stays.
+      if (result.data?['online_signin'] == 'unavailable') {
+        return ServerStatus.cloudOffline;
+      }
+      return ServerStatus.online;
+    }
 
     final failure = result.failure!;
 
@@ -300,6 +319,19 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
       case FailureKind.forbidden:
       case FailureKind.planLimit:
         return ServerStatus.blocked;
+
+      // 503 `online_unreachable`: the laptop is up and answered on LAN,
+      // but it could not reach My Cloud to confirm this phone (internet
+      // down, or the persisted verification record aged out past its
+      // 7-day cap). Same shape as the `online_signin: unavailable`
+      // 200 answer, so it shows BAD NETWORK CONNECTION: warning colour, live
+      // connection-type row kept, and NO Wake button - the laptop is
+      // not asleep, it is just unconfirmed. Only a genuinely
+      // unreachable laptop gets the red OFFLINE pill and the wake
+      // option.
+      case FailureKind.unavailable:
+        return ServerStatus.cloudOffline;
+
       default:
         return ServerStatus.unreachable;
     }
@@ -324,6 +356,11 @@ class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
         color = AppColors.warning;
         longLabel = 'ACTION NEEDED';
         shortLabel = 'Action needed';
+        break;
+      case ServerStatus.cloudOffline:
+        color = AppColors.warning;
+        longLabel = 'BAD NETWORK CONNECTION';
+        shortLabel = 'Cloud offline';
         break;
       case ServerStatus.unreachable:
         color = AppColors.danger;

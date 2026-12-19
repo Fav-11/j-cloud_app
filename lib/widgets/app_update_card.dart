@@ -43,6 +43,14 @@ class _AppUpdateCardState extends State<AppUpdateCard> {
     _ownsService = widget.service == null;
     _service.addListener(_onChanged);
     widget.activeTab?.addListener(_onTabChanged);
+    unawaited(_bootstrap());
+  }
+
+  /// Asks the compiled flavor whether this build may self-update, then
+  /// checks, so a channel that cannot install never offers a download.
+  Future<void> _bootstrap() async {
+    await _service.resolveSelfUpdateSupport();
+    if (!mounted) return;
     unawaited(_service.check());
   }
 

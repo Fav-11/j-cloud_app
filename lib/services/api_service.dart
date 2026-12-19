@@ -1621,6 +1621,17 @@ class ApiService {
       // A 5xx/429/408 says the laptop (or something in front of it) could
       // not answer definitively; it is never evidence that pairing was
       // lost. 403/404 stay permanent, and 200 is the only success.
+      if (res.statusCode == 200) {
+        try {
+          final info = jsonDecode(res.body) as Map<String, dynamic>?;
+          if (info?['online_signin'] == 'unavailable') {
+            maybeRenewLocalSessionForCloudOffline();
+          }
+        } catch (_) {
+          // Malformed body: nothing to observe; continue as before.
+        }
+      }
+
       _lastLocalSessionCheckTemporary =
           _isTemporaryLocalSessionStatus(res.statusCode);
       return res.statusCode == 200;
@@ -2344,6 +2355,11 @@ class ApiService {
     _switchInProgress = true;
     _selectedMethod = method;
 
+    // F5: remember whether the phone was offline coming in, so a successful
+    // manual connect can tell every listening screen to refetch. This must be
+    // captured BEFORE the _try* helper below commits a new connection mode.
+    final wasOffline = _connectionMode == 'offline';
+
     // Reset this method's state to connecting; clear any old failure.
     _clearManualFailure(method);
     _setMethodState(method, ManualConnectionStatus.connecting, null);
@@ -2394,6 +2410,22 @@ class ApiService {
     }
 
     _switchInProgress = false;
+
+    // F5: a manual transport choice that just brought the phone back from
+    // offline must refetch every listening screen, exactly as the resolver's
+    // own success path does (see _resolveActiveUrlUnlocked). Without this the
+    // HomeTab keeps its offline placeholders - red OFFLINE pill, "Cannot reach
+    // your laptop", empty storage/recent rows - until the 45 s timer ticks,
+    // even though the laptop is already answering on the new transport.
+    //
+    // One-shot, and it clears again on the next attempt that ends offline, so
+    // it cannot make a screen claim data it never fetched. The false-then-true
+    // dance guarantees a notification even if the flag was already true.
+    if (success && wasOffline) {
+      connectionRestored.value = false;
+      connectionRestored.value = true;
+    }
+
     AppLog.d('ApiService', 'DEBUG selectConnectionMethod: done, _switchInProgress=false');
   }
 
@@ -4434,7 +4466,48 @@ class ApiService {
   // LOCAL SESSION RENEWAL
   // ------------------------------------------------------------
 
+  /// Throttle for passive background renewals triggered by a degraded
+  /// `online_signin == 'unavailable'` on a successful `/system/info`.
+  ///
+  /// Prevents hammering the LAN endpoint during a long online sign-in
+  /// outage while still allowing the recovery path to run.
+  static final Duration _cloudOfflineRenewalThrottle = Duration(seconds: 60);
+
+  static DateTime? _lastCloudOfflineRenewalAt;
+
   static Future<LocalRenewalResult>? _localRenewalInFlight;
+
+  /// Schedule a passive background `renewLocalSession()` when the laptop is
+  /// reachable but its online sign-in is unavailable.
+  ///
+  /// Runs off the critical UI path and is deduplicated by
+  /// `_localRenewalInFlight`. Returns without renewing while inside the
+  /// throttle window. A 401/429/5xx from `renewLocalSession` itself is not
+  /// re-throttled here — that classification is handled inside it.
+  static Future<void> maybeRenewLocalSessionForCloudOffline() async {
+    if (_onlineToken == null || _onlineToken!.isEmpty) {
+      AppLog.w('ApiService',
+          'No online access token; skipping cloud-offline renewal.');
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastCloudOfflineRenewalAt != null &&
+        now.difference(_lastCloudOfflineRenewalAt!) <
+            _cloudOfflineRenewalThrottle) {
+      return;
+    }
+
+    _lastCloudOfflineRenewalAt = now;
+
+    // Fire off the critical path; callers don't await the result.
+    unawaited(renewLocalSession().then((result) {
+      if (kDebugMode) {
+        print('BAD NETWORK CONNECTION: passive renewal ${result.success} '
+            'kind=${result.kind}');
+      }
+    }));
+  }
 
   /// Renew the local laptop session using the phone's online access token.
   ///
@@ -8831,6 +8904,14 @@ class ApiService {
         final decoded = jsonDecode(res.body);
 
         if (decoded is Map<String, dynamic>) {
+          // The laptop answered on LAN but reports its online sign-in as
+          // unavailable (internet down / token refresh inconclusive).
+          // Schedule a passive background local renewal so the laptop's
+          // online sign-in recovers without blocking this UI fetch.
+          if (decoded['online_signin'] == 'unavailable') {
+            maybeRenewLocalSessionForCloudOffline();
+          }
+
           return ApiResult<Map<String, dynamic>>.success(decoded);
         }
 

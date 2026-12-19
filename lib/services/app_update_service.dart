@@ -148,6 +148,7 @@ enum AppUpdatePhase {
 enum AppInstallOutcome { started, needsPermission, unsupported, failed }
 
 typedef InstalledVersionReader = Future<AppVersion> Function();
+typedef SelfUpdateSupportProbe = Future<bool?> Function();
 typedef ReleaseFetcher = Future<AppUpdateInfo?> Function();
 typedef UpdateFileDownloader = Future<void> Function({
   required String url,
@@ -382,8 +383,28 @@ Future<AppInstallOutcome> installUpdateFile(String path) async {
   } on PlatformException catch (e) {
     if (e.code == 'unsupported') return AppInstallOutcome.unsupported;
     return AppInstallOutcome.failed;
-  } on MissingPluginException {
+  }  on MissingPluginException {
     return AppInstallOutcome.unsupported;
+  }
+}
+
+/// Asks the compiled Android flavor whether this build may install its own
+/// updates.
+///
+/// The flavor answers, so `--dart-define=APP_CHANNEL=...` is no longer the
+/// only thing standing between a Play build and a 72 MB download it cannot
+/// install: the play flavor compiles the permission and the installer path
+/// out, and says so. A platform that does not implement the method (unit
+/// tests, non-Android) answers null, which keeps the compile-time default
+/// rather than overriding it.
+Future<bool?> supportsSelfUpdateViaPlatform() async {
+  const channel = MethodChannel('com.jcloud.mycloud/hand_over');
+  try {
+    return await channel.invokeMethod<bool>('supportsSelfUpdate');
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
   }
 }
 
@@ -396,14 +417,16 @@ class AppUpdateService extends ChangeNotifier {
     UpdateInstaller? installFile,
     TempDirectoryReader? readTempDirectory,
     bool? updatesSupported,
+    SelfUpdateSupportProbe? supportsSelfUpdate,
   })  : _readInstalledVersion =
             readInstalledVersion ?? _defaultReadInstalledVersion,
         _fetchRelease = fetchRelease ?? _defaultFetchRelease,
         _downloadFile = downloadFile ?? downloadUpdateFile,
         _installFile = installFile ?? installUpdateFile,
         _readTempDirectory = readTempDirectory ?? getTemporaryDirectory,
-        updatesSupported =
-            updatesSupported ?? (kAppUpdateChannel == 'sideload');
+        _injectedUpdatesSupported = updatesSupported,
+        _selfUpdateProbe =
+            supportsSelfUpdate ?? supportsSelfUpdateViaPlatform;
 
   static Future<AppUpdateInfo?> _defaultFetchRelease() =>
       fetchLatestAppRelease();
@@ -413,9 +436,43 @@ class AppUpdateService extends ChangeNotifier {
   final UpdateFileDownloader _downloadFile;
   final UpdateInstaller _installFile;
   final TempDirectoryReader _readTempDirectory;
+  final SelfUpdateSupportProbe _selfUpdateProbe;
 
   /// False on builds that must not self-update (the Play flavor in Phase 1).
-  final bool updatesSupported;
+  ///
+  /// Starts at the compile-time channel and is refined from the platform by
+  /// [resolveSelfUpdateSupport]: the compiled flavor owns the installer and
+  /// the permission, so it decides. An injected value (tests, explicit
+  /// callers) is never overridden, so a test double cannot be re-decided
+  /// by a platform channel that does not exist under `flutter test`.
+  bool get updatesSupported =>
+      _flavorUpdatesSupported ??
+      _injectedUpdatesSupported ??
+      (kAppUpdateChannel == 'sideload');
+
+  final bool? _injectedUpdatesSupported;
+  bool? _flavorUpdatesSupported;
+
+  /// Refines [updatesSupported] from the compiled flavor.
+  ///
+  /// Called once before the first [check]: the flavor's installer is the
+  /// authority on whether this build may self-update, so a build made with
+  /// the wrong `--dart-define` cannot offer a download that ends in "This
+  /// build cannot install updates itself." after the bytes are already on
+  /// the phone. An injected value wins, and a platform that answers null
+  /// leaves the compile-time default alone.
+  Future<void> resolveSelfUpdateSupport({
+    SelfUpdateSupportProbe? probe,
+  }) async {
+    if (_injectedUpdatesSupported != null) return;
+    if (_flavorUpdatesSupported != null) return;
+    final supported = await (probe ?? _selfUpdateProbe)();
+    if (_disposed) return;
+    if (supported == null) return;
+    final changed = supported != updatesSupported;
+    _flavorUpdatesSupported = supported;
+    if (changed) _notify();
+  }
 
   AppUpdatePhase phase = AppUpdatePhase.idle;
   AppUpdateInfo? availableUpdate;
