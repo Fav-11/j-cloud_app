@@ -7,7 +7,7 @@
 //   1. this item is a non-empty file;
 //   2. the plan is not clearly Basic/Locked (the laptop still makes the
 //      final Premium decision);
-//   3. the laptop is reachable through remote access and supports
+//   3. the laptop is reachable (relay or Quick Tunnel) and supports
 //      cloud saves;
 //   4. Microsoft sign-in (skipped when already signed in);
 //   5. folder picker;
@@ -60,8 +60,9 @@ Future<void> startSaveToOneDrive(
       break;
     case ExportSupport.noRemoteAccess:
       say(
-        'Cloud saves go through remote access, which isn\'t available. '
-        'Turn on remote access in the laptop app, then try again.',
+        'Can\'t reach your laptop to save to the cloud. Make sure the '
+        'laptop app is on and that this phone is connected to it, then '
+        'try again.',
         error: true,
       );
       return;
@@ -73,8 +74,8 @@ Future<void> startSaveToOneDrive(
       return;
     case ExportSupport.unreachable:
       say(
-        'Could not reach your laptop through remote access. Check that it '
-        'is on and online, then try again.',
+        'Could not reach your laptop. Check that the laptop is on and '
+        'connected, then try again.',
         error: true,
       );
       return;

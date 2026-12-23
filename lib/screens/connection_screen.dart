@@ -309,8 +309,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       case _ConnectionState.verificationFailed:
         return _ConnectionView(
           headline: 'Could not verify your laptop',
-          body: 'pairing could not be completed try again or resume pairing '
-              '',
+          body: 'Pairing could not be completed. Try again, or pair the '
+              'laptop again.',
           deviceStatus: 'Unverified',
           deviceStatusIsWarning: true,
           actions: [

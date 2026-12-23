@@ -261,7 +261,7 @@ class _CloudFolderPickerState extends State<CloudFolderPicker> {
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.accent,
-                      foregroundColor: Colors.white,
+                      foregroundColor: Colors.black,
                       padding: const EdgeInsets.symmetric(
                         vertical: AppSpacing.md,
                       ),

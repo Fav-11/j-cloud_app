@@ -409,6 +409,12 @@ class ApiService {
     _lastLocalRenewalFailureKind = null;
   }
 
+  /// TESTING SEAM: drop the frozen cloud-save bases between tests.
+  @visibleForTesting
+  static void resetExportStateForTesting() {
+    _exportJobBases.clear();
+  }
+
   /// TESTING SEAM: drop every in-memory value, leaving the persistent
   /// stores (SharedPreferences + secure storage) untouched.
   ///
@@ -1526,7 +1532,7 @@ class ApiService {
             Uri.parse('$_baseUrl/api/v1/system/info'),
             headers: _authHeaders(),
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(_localSessionProbeTimeout);
 
       if (kDebugMode) {
         print(
@@ -1556,7 +1562,7 @@ class ApiService {
               Uri.parse('$_baseUrl/api/v1/system/info'),
               headers: _authHeaders(),
             )
-            .timeout(const Duration(seconds: 8));
+            .timeout(_localSessionProbeTimeout);
 
         if (kDebugMode) {
           print(
@@ -1583,7 +1589,7 @@ class ApiService {
                 Uri.parse('$_baseUrl/api/v1/system/info'),
                 headers: _authHeaders(),
               )
-              .timeout(const Duration(seconds: 8));
+              .timeout(_localSessionProbeTimeout);
 
           if (kDebugMode) {
             print(
@@ -7333,67 +7339,168 @@ class ApiService {
   // The laptop sends a file straight to the user's OneDrive. The phone
   // only starts the job, follows it and can cancel it.
   //
-  // These calls always go to the laptop's REMOTE address (the secure
-  // tunnel), even when the phone is on the same Wi-Fi. The laptop
-  // refuses cloud saves over plain LAN HTTP (403 export_needs_tunnel),
-  // because the request carries the upload address, which is a
-  // credential for that file. The address is never logged here.
+  // Transport order: pinned LAN (saved https address + paired
+  // certificate pin + laptop capability), then the J-Cloud relay, then
+  // the Cloudflare Quick Tunnel. The laptop classifies a relay request
+  // as remote and the phone's relay proxy is http://127.0.0.1, so that
+  // loopback base is accepted only from _relayRemoteAddress(), never as
+  // a generic http base. Plain LAN HTTP is never offered; the laptop
+  // refuses it with 403 export_needs_tunnel. The request carries the
+  // upload address, which is a credential for that file. The address is
+  // never logged here.
+  //
+  // The chosen base is frozen per job_id once startExport returns one.
+  // Follow and cancel calls try the other candidate only to re-attach
+  // to the SAME job; they never start a second job.
   // ------------------------------------------------------------
 
-  static Future<String?> _exportBaseUrl() async {
-    final known = _remoteAddress;
-    if (known != null && known.startsWith('https://')) return known;
-    if (_connectionMode == 'remote' && _baseUrl.startsWith('https://')) {
-      return _baseUrl;
+  static const String _exportUnreachableMessage =
+      "Can't reach your laptop to save to the cloud. Make sure the laptop "
+      'app is on and that this phone is connected to it, then try again.';
+
+  /// Frozen export base per job id (memory only; bounded).
+  static final Map<String, String> _exportJobBases = <String, String>{};
+
+  static void _rememberExportBase(String jobId, String base) {
+    if (!_exportJobBases.containsKey(jobId) && _exportJobBases.length >= 50) {
+      _exportJobBases.remove(_exportJobBases.keys.first);
     }
-    // Cloud saves are accepted only over the laptop's Cloudflare tunnel
-    // (the laptop refuses relay traffic with export_needs_tunnel), so the
-    // lookup here is tunnel-only: the relay-first candidate could never
-    // supply an https address.
-    final fetched = await _fetchTunnelAddress();
-    if (fetched != null && fetched.startsWith('https://')) {
-      _remoteAddress = fetched;
-      return fetched;
-    }
-    return null;
+    _exportJobBases[jobId] = base;
   }
 
-  static Future<ExportSupport> _exportHealth(String base) async {
+  /// The saved LAN HTTPS address, only when it can be trusted for an
+  /// export: https:// and a paired laptop certificate pin.
+  static String? _exportLanCandidate() {
+    final lan = _localAddress;
+    if (lan == null || !lan.startsWith('https://') || !LaptopTrust.hasPin) {
+      return null;
+    }
+    return lan;
+  }
+
+  /// Resolve the export transport: pinned LAN first, then relay, then
+  /// Quick Tunnel.
+  static Future<_ExportResolution> _resolveExport() async {
+    var sawCandidate = false;
+    var needsUpdate = false;
+
+    final lan = _exportLanCandidate();
+    if (lan != null) {
+      sawCandidate = true;
+      final probe = await _exportHealth(lan);
+      if (probe.support == ExportSupport.supported && probe.lanExport) {
+        return _ExportResolution(lan, ExportSupport.supported);
+      }
+      if (probe.support == ExportSupport.laptopNeedsUpdate) {
+        needsUpdate = true;
+      }
+    }
+
+    final relay = await _relayRemoteAddress();
+    if (relay != null && relay.isNotEmpty) {
+      sawCandidate = true;
+      final probe = await _exportHealth(relay);
+      if (probe.support == ExportSupport.supported) {
+        return _ExportResolution(relay, probe.support);
+      }
+      if (probe.support == ExportSupport.laptopNeedsUpdate) needsUpdate = true;
+    }
+
+    var tunnel = await _fetchTunnelAddress();
+    if (tunnel != null && tunnel.startsWith('https://')) {
+      sawCandidate = true;
+      _remoteAddress = tunnel;
+      var probe = await _exportHealth(tunnel);
+      if (probe.support == ExportSupport.unreachable) {
+        // A stale tunnel address (the tunnel changes when the laptop
+        // restarts) is refreshed once.
+        final fresh = await _fetchTunnelAddress();
+        if (fresh != null && fresh.startsWith('https://') && fresh != tunnel) {
+          tunnel = fresh;
+          _remoteAddress = fresh;
+          probe = await _exportHealth(fresh);
+        }
+      }
+      if (probe.support == ExportSupport.supported) {
+        return _ExportResolution(tunnel, probe.support);
+      }
+      if (probe.support == ExportSupport.laptopNeedsUpdate) {
+        needsUpdate = true;
+      }
+    }
+
+    if (needsUpdate) {
+      return const _ExportResolution(null, ExportSupport.laptopNeedsUpdate);
+    }
+    if (sawCandidate) {
+      return const _ExportResolution(null, ExportSupport.unreachable);
+    }
+    return const _ExportResolution(null, ExportSupport.noRemoteAccess);
+  }
+
+  static Future<String?> _exportBaseUrl() async {
+    final resolved = await _resolveExport();
+    return resolved.base;
+  }
+
+  /// Candidate export bases other than [failedBase], used only to
+  /// re-attach to an existing job (GET and cancel).
+  static Future<List<String>> _otherExportCandidates(
+    String failedBase,
+  ) async {
+    final out = <String>[];
+    final lan = _exportLanCandidate();
+    if (lan != null && lan != failedBase) {
+      out.add(lan);
+    }
+    final relay = await _relayRemoteAddress();
+    if (relay != null && relay.isNotEmpty && relay != failedBase) {
+      out.add(relay);
+    }
+    final tunnel = await _fetchTunnelAddress();
+    if (tunnel != null &&
+        tunnel.startsWith('https://') &&
+        tunnel != failedBase) {
+      _remoteAddress = tunnel;
+      out.add(tunnel);
+    }
+    return out;
+  }
+
+  static Future<_ExportProbe> _exportHealth(String base) async {
     try {
       final res = await _pooled
           .get(Uri.parse('$base/api/v1/health'))
           .timeout(const Duration(seconds: 10));
-      if (res.statusCode != 200) return ExportSupport.unreachable;
+      if (res.statusCode != 200) {
+        return const _ExportProbe(ExportSupport.unreachable);
+      }
       final data = jsonDecode(res.body);
       if (data is! Map || data['service'] != 'j-cloud-laptop') {
-        return ExportSupport.unreachable;
+        return const _ExportProbe(ExportSupport.unreachable);
       }
+      final transports = data['export_transports'];
+      final lanExport = transports is List && transports.contains('lan');
       final features = data['features'];
       if (features is List && features.contains('exports')) {
-        return ExportSupport.supported;
+        return _ExportProbe(ExportSupport.supported, lanExport: lanExport);
       }
-      return ExportSupport.laptopNeedsUpdate;
+      return _ExportProbe(
+        ExportSupport.laptopNeedsUpdate,
+        lanExport: lanExport,
+      );
     } catch (e) {
       AppLog.w('ApiService', 'Cloud-save check failed (${e.runtimeType})');
-      return ExportSupport.unreachable;
+      return const _ExportProbe(ExportSupport.unreachable);
     }
   }
 
-  /// Can the laptop do a cloud save right now? A stale tunnel address
-  /// (the tunnel changes when the laptop restarts) is refreshed once.
+  /// Can the laptop do a cloud save right now? Probes pinned LAN first,
+  /// then relay, then the Quick Tunnel (a stale tunnel address is
+  /// refreshed once).
   static Future<ExportSupport> checkExportSupport() async {
-    final base = await _exportBaseUrl();
-    if (base == null) return ExportSupport.noRemoteAccess;
-
-    var support = await _exportHealth(base);
-    if (support == ExportSupport.unreachable) {
-      final fresh = await _fetchTunnelAddress();
-      if (fresh != null && fresh.startsWith('https://') && fresh != base) {
-        _remoteAddress = fresh;
-        support = await _exportHealth(fresh);
-      }
-    }
-    return support;
+    final resolved = await _resolveExport();
+    return resolved.support;
   }
 
   static String _exportMessage(String? code, http.Response res) {
@@ -7401,8 +7508,7 @@ class ApiService {
       case 'export_premium_required':
         return 'Saving to the cloud is part of the Premium plan.';
       case 'export_needs_tunnel':
-        return 'Cloud saves only work through remote access. Check that '
-            'remote access is on in the laptop app.';
+        return _exportUnreachableMessage;
       case 'export_queue_full':
         return 'The laptop is already handling several cloud saves. Try '
             'again when one finishes.';
@@ -7432,92 +7538,157 @@ class ApiService {
   }) async {
     final base = await _exportBaseUrl();
     if (base == null) {
-      return const ExportStart.failed(
-        'Remote access to your laptop is not available. Turn it on in the '
-        'laptop app, then try again.',
-      );
+      return const ExportStart.failed(_exportUnreachableMessage);
     }
 
-    var res = await _pooled
-        .post(
-          Uri.parse('$base/api/v1/exports'),
-          headers: _authHeaders(),
-          body: jsonEncode(<String, dynamic>{
-            'path': path,
-            'provider': provider,
-            'session_url': sessionUrl,
-            'total_bytes': totalBytes,
-            if (fileName != null) 'file_name': fileName,
-          }),
-        )
-        .timeout(const Duration(seconds: 30));
+    final payload = jsonEncode(<String, dynamic>{
+      'path': path,
+      'provider': provider,
+      'session_url': sessionUrl,
+      'total_bytes': totalBytes,
+      if (fileName != null) 'file_name': fileName,
+    });
 
-    if (res.statusCode == 401) {
-      final renewed = await _handleUnauthorized();
-      if (renewed) {
-        res = await _pooled
+    Future<http.Response?> post(String target) async {
+      try {
+        return await _pooled
             .post(
-              Uri.parse('$base/api/v1/exports'),
+              Uri.parse('$target/api/v1/exports'),
               headers: _authHeaders(),
-              body: jsonEncode(<String, dynamic>{
-                'path': path,
-                'provider': provider,
-                'session_url': sessionUrl,
-                'total_bytes': totalBytes,
-                if (fileName != null) 'file_name': fileName,
-              }),
+              body: payload,
             )
             .timeout(const Duration(seconds: 30));
-      } else {
-        return const ExportStart.failed(
-          'Your laptop session has ended. Sign in again.',
-        );
+      } catch (e) {
+        AppLog.w('ApiService', 'Cloud save request failed (${e.runtimeType})');
+        return null;
       }
     }
 
-    if (res.statusCode >= 200 && res.statusCode < 300) {
-      final data = jsonDecode(res.body);
-      final id = data is Map ? data['job_id'] : null;
-      if (id != null) return ExportStart.started(id.toString());
-      return const ExportStart.failed(
-        'The laptop did not confirm the save. Try again.',
+    Future<ExportStart> attempt(String target) async {
+      var res = await post(target);
+      if (res == null) {
+        return const ExportStart.failed(_exportUnreachableMessage);
+      }
+
+      if (res.statusCode == 401) {
+        final renewed = await _handleUnauthorized();
+        if (!renewed) {
+          return const ExportStart.failed(
+            'Your laptop session has ended. Sign in again.',
+          );
+        }
+        res = await post(target);
+        if (res == null) {
+          return const ExportStart.failed(_exportUnreachableMessage);
+        }
+      }
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final data = jsonDecode(res.body);
+        final id = data is Map ? data['job_id'] : null;
+        if (id != null) {
+          final jobId = id.toString();
+          _rememberExportBase(jobId, target);
+          return ExportStart.started(jobId);
+        }
+        return const ExportStart.failed(
+          'The laptop did not confirm the save. Try again.',
+        );
+      }
+
+      final code = _errorCode(res);
+      AppLog.w('ApiService', 'Cloud save refused -> ${res.statusCode} $code');
+      return ExportStart.failed(
+        _exportMessage(code, res),
+        code: code,
+        statusCode: res.statusCode,
       );
     }
 
-    final code = _errorCode(res);
-    AppLog.w('ApiService', 'Cloud save refused -> ${res.statusCode} $code');
-    return ExportStart.failed(
-      _exportMessage(code, res),
-      code: code,
-      statusCode: res.statusCode,
-    );
+    final first = await attempt(base);
+    if (first.jobId != null || first.code != 'export_needs_tunnel') {
+      return first;
+    }
+
+    // The laptop refused this transport as unable to carry exports
+    // (403 export_needs_tunnel, so no job was created). Try the other
+    // candidate once. A transport error above is never retried: the job
+    // may already exist on the laptop.
+    var last = first;
+    for (final other in await _otherExportCandidates(base)) {
+      final retry = await attempt(other);
+      last = retry;
+      if (retry.jobId != null || retry.code != 'export_needs_tunnel') {
+        return retry;
+      }
+    }
+    return last;
   }
 
   /// Current state of a cloud save, or null when the laptop could not
   /// be reached this time.
+  ///
+  /// Uses the base frozen for [jobId] after startExport. When that base
+  /// stops answering, the other candidate is tried for the same job_id
+  /// only (GET, re-attach only; never a new job).
   static Future<ExportJobStatus?> fetchExport(String jobId) async {
-    final base = await _exportBaseUrl();
+    final base = _exportJobBases[jobId] ?? await _exportBaseUrl();
     if (base == null) return null;
 
-    var res = await _pooled
-        .get(
-          Uri.parse('$base/api/v1/exports/${Uri.encodeComponent(jobId)}'),
-          headers: _authHeaders(),
-        )
-        .timeout(const Duration(seconds: 15));
+    final status = await _fetchExportAt(base, jobId);
+    if (status != null) return _noteExportContact(jobId, base, status);
 
-    if (res.statusCode == 401) {
-      final renewed = await _handleUnauthorized();
-      if (renewed) {
-        res = await _pooled
+    for (final other in await _otherExportCandidates(base)) {
+      final viaOther = await _fetchExportAt(other, jobId);
+      if (viaOther != null) return _noteExportContact(jobId, other, viaOther);
+    }
+    return null;
+  }
+
+  static ExportJobStatus _noteExportContact(
+    String jobId,
+    String base,
+    ExportJobStatus status,
+  ) {
+    switch (status.status) {
+      case 'done':
+      case 'failed':
+      case 'cancelled':
+      case 'missing':
+        _exportJobBases.remove(jobId);
+        break;
+      default:
+        _rememberExportBase(jobId, base);
+    }
+    return status;
+  }
+
+  static Future<ExportJobStatus?> _fetchExportAt(
+    String base,
+    String jobId,
+  ) async {
+    Future<http.Response?> get() async {
+      try {
+        return await _pooled
             .get(
               Uri.parse('$base/api/v1/exports/${Uri.encodeComponent(jobId)}'),
               headers: _authHeaders(),
             )
             .timeout(const Duration(seconds: 15));
-      } else {
-        return const ExportJobStatus.signedOut();
+      } catch (e) {
+        AppLog.w('ApiService', 'Cloud save poll failed (${e.runtimeType})');
+        return null;
       }
+    }
+
+    var res = await get();
+    if (res == null) return null;
+
+    if (res.statusCode == 401) {
+      final renewed = await _handleUnauthorized();
+      if (!renewed) return const ExportJobStatus.signedOut();
+      res = await get();
+      if (res == null) return null;
     }
 
     if (res.statusCode == 404) return const ExportJobStatus.missing();
@@ -7573,23 +7744,28 @@ class ApiService {
   }
 
   /// Ask the laptop to stop a cloud save. True when it accepted.
+  ///
+  /// Uses the base frozen for [jobId]; if that base stops answering, the
+  /// other candidate is tried for the same job_id only.
   static Future<bool> cancelExport(String jobId) async {
-    final base = await _exportBaseUrl();
+    final base = _exportJobBases[jobId] ?? await _exportBaseUrl();
     if (base == null) return false;
 
-    var res = await _pooled
-        .post(
-          Uri.parse(
-            '$base/api/v1/exports/${Uri.encodeComponent(jobId)}/cancel',
-          ),
-          headers: _authHeaders(),
-        )
-        .timeout(const Duration(seconds: 15));
+    var answered = await _cancelExportAt(base, jobId);
+    if (answered != null) return answered;
 
-    if (res.statusCode == 401) {
-      final renewed = await _handleUnauthorized();
-      if (renewed) {
-        res = await _pooled
+    for (final other in await _otherExportCandidates(base)) {
+      answered = await _cancelExportAt(other, jobId);
+      if (answered != null) return answered;
+    }
+    return false;
+  }
+
+  /// Null means the transport did not give a usable answer.
+  static Future<bool?> _cancelExportAt(String base, String jobId) async {
+    Future<http.Response?> post() async {
+      try {
+        return await _pooled
             .post(
               Uri.parse(
                 '$base/api/v1/exports/${Uri.encodeComponent(jobId)}/cancel',
@@ -7597,11 +7773,23 @@ class ApiService {
               headers: _authHeaders(),
             )
             .timeout(const Duration(seconds: 15));
-      } else {
-        return false;
+      } catch (e) {
+        AppLog.w('ApiService', 'Cloud save cancel failed (${e.runtimeType})');
+        return null;
       }
     }
 
+    var res = await post();
+    if (res == null) return null;
+
+    if (res.statusCode == 401) {
+      final renewed = await _handleUnauthorized();
+      if (!renewed) return false;
+      res = await post();
+      if (res == null) return null;
+    }
+
+    if (res.statusCode >= 500) return null;
     return res.statusCode >= 200 && res.statusCode < 300;
   }
 
@@ -8971,6 +9159,35 @@ class ApiService {
 
   static const String _prefsWakeInfo = 'laptop_wake_info';
 
+  /// Power read budget: the server bounds a cold /system/power read at
+  /// about 16 s (lid 8 s and wake 16 s in parallel), so 25 s is a ceiling.
+  static const Duration _powerReadTimeout = Duration(seconds: 25);
+
+  /// Lid write budget: a write may wait for a read plus read/write/verify
+  /// (bounded at about 40 s), so keep 45 s.
+  static const Duration _lidWriteTimeout = Duration(seconds: 45);
+
+  /// Session probe budget: the server's no-verdict LAN verification is
+  /// capped at 12 s; 20 s leaves margin for that first-verification path.
+  static const Duration _localSessionProbeTimeout = Duration(seconds: 20);
+
+  /// Background wake-info refresh failure cooldown.
+  static const Duration _wakeInfoFailureCooldown = Duration(minutes: 5);
+
+  @visibleForTesting
+  static Duration get powerReadTimeoutForTesting => _powerReadTimeout;
+
+  @visibleForTesting
+  static Duration get lidWriteTimeoutForTesting => _lidWriteTimeout;
+
+  @visibleForTesting
+  static Duration get localSessionProbeTimeoutForTesting =>
+      _localSessionProbeTimeout;
+
+  @visibleForTesting
+  static Duration get wakeInfoFailureCooldownForTesting =>
+      _wakeInfoFailureCooldown;
+
   /// The lid choices the laptop understands.
   static const List<String> lidModes = <String>[
     'windows_default',
@@ -8992,7 +9209,7 @@ class ApiService {
 
       final res = await _pooled
           .get(uri, headers: _authHeaders())
-          .timeout(const Duration(seconds: 45));
+          .timeout(_powerReadTimeout);
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -9015,6 +9232,10 @@ class ApiService {
         final decoded = jsonDecode(res.body);
 
         if (decoded is Map<String, dynamic>) {
+          // A successful power read (for example Settings "Check again")
+          // clears the background failure cooldown.
+          _wakeInfoRetryNotBefore = null;
+          _wakeInfoRetryBase = null;
           final wake = decoded['wake'];
 
           if (wake is Map<String, dynamic>) {
@@ -9034,6 +9255,15 @@ class ApiService {
 
       return ApiResult<Map<String, dynamic>>.failure(
         _failureFromResponse(res),
+      );
+    } on TimeoutException catch (e) {
+      return ApiResult<Map<String, dynamic>>.failure(
+        ApiFailure(
+          kind: FailureKind.unavailable,
+          message: 'The laptop took too long to answer. Try again.',
+          scope: ApiScope.laptop,
+          cause: e,
+        ),
       );
     } catch (e) {
       return ApiResult<Map<String, dynamic>>.failure(
@@ -9056,6 +9286,20 @@ class ApiService {
 
   static Future<void>? _wakeInfoRefreshFuture;
 
+  static DateTime? _wakeInfoRetryNotBefore;
+
+  static String? _wakeInfoRetryBase;
+
+  /// Resets the background wake-info throttle/cooldown state between tests.
+  @visibleForTesting
+  static void resetWakeInfoStateForTesting() {
+    _wakeInfoRefreshedAt = null;
+    _wakeInfoRefreshedBase = null;
+    _wakeInfoRefreshFuture = null;
+    _wakeInfoRetryNotBefore = null;
+    _wakeInfoRetryBase = null;
+  }
+
   /// Refreshes the saved wake details in the background. Errors are
   /// ignored: the previously saved details stay.
   ///
@@ -9067,6 +9311,24 @@ class ApiService {
     // Nothing to fetch while resolution says the phone is offline;
     // whatever wake info is saved keeps being used.
     if (!isConnected) return;
+
+    // A different base URL means a different laptop or path (LAN <->
+    // tunnel): clear a failure cooldown recorded for the old address.
+    if (_wakeInfoRetryBase != null && _wakeInfoRetryBase != _baseUrl) {
+      _wakeInfoRetryNotBefore = null;
+      _wakeInfoRetryBase = null;
+    }
+
+    // Overlapping callers share the request already in flight.
+    final inFlight = _wakeInfoRefreshFuture;
+    if (inFlight != null) return inFlight;
+
+    // After a failure, do not retry on every 45 s Home tick; wait for
+    // the cooldown, a base-URL change, or a manual power refresh.
+    final retryNotBefore = _wakeInfoRetryNotBefore;
+    if (retryNotBefore != null && DateTime.now().isBefore(retryNotBefore)) {
+      return;
+    }
 
     final refreshedAt = _wakeInfoRefreshedAt;
     final refreshedBase = _wakeInfoRefreshedBase;
@@ -9089,9 +9351,17 @@ class ApiService {
       if (result.isSuccess) {
         _wakeInfoRefreshedAt = DateTime.now();
         _wakeInfoRefreshedBase = _baseUrl;
+        _wakeInfoRetryNotBefore = null;
+        _wakeInfoRetryBase = null;
+      } else {
+        _wakeInfoRetryNotBefore =
+            DateTime.now().add(_wakeInfoFailureCooldown);
+        _wakeInfoRetryBase = _baseUrl;
       }
     } catch (_) {
-      // Keep what was saved.
+      // Keep what was saved and back off before the next automatic try.
+      _wakeInfoRetryNotBefore = DateTime.now().add(_wakeInfoFailureCooldown);
+      _wakeInfoRetryBase = _baseUrl;
     } finally {
       _wakeInfoRefreshFuture = null;
     }
@@ -9107,7 +9377,7 @@ class ApiService {
             headers: _authHeaders(),
             body: jsonEncode({'mode': mode}),
           )
-          .timeout(const Duration(seconds: 45));
+          .timeout(_lidWriteTimeout);
 
       if (res.statusCode == 401) {
         await _handleUnauthorized();
@@ -9137,6 +9407,15 @@ class ApiService {
 
       return ApiResult<Map<String, dynamic>>.failure(
         _failureFromResponse(res),
+      );
+    } on TimeoutException catch (e) {
+      return ApiResult<Map<String, dynamic>>.failure(
+        ApiFailure(
+          kind: FailureKind.unavailable,
+          message: 'The laptop took too long to answer. Try again.',
+          scope: ApiScope.laptop,
+          cause: e,
+        ),
       );
     } catch (e) {
       return ApiResult<Map<String, dynamic>>.failure(
@@ -9542,18 +9821,36 @@ class PlanInfo {
 // CLOUD SAVE TYPES (F10)
 // ------------------------------------------------------------
 
+/// Internal result of the export transport resolution.
+class _ExportResolution {
+  const _ExportResolution(this.base, this.support);
+
+  final String? base;
+  final ExportSupport support;
+}
+
+/// Internal result of one export health probe.
+class _ExportProbe {
+  const _ExportProbe(this.support, {this.lanExport = false});
+
+  final ExportSupport support;
+
+  /// True when the laptop advertises "lan" in export_transports.
+  final bool lanExport;
+}
+
 /// Whether the laptop can do a cloud save right now.
 enum ExportSupport {
-  /// Reachable through the tunnel and advertises "exports".
+  /// Reachable through LAN, relay or tunnel and advertises "exports".
   supported,
 
-  /// No remote (tunnel) address is known for the laptop.
+  /// No usable export transport (LAN, relay or tunnel) is available.
   noRemoteAccess,
 
   /// Reachable, but the laptop app is older than cloud saves.
   laptopNeedsUpdate,
 
-  /// Could not reach the laptop through the tunnel.
+  /// Could not reach the laptop through LAN, relay or tunnel.
   unreachable,
 }
 

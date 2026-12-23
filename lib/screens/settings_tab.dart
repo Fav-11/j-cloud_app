@@ -1630,7 +1630,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
   String _wakeText() {
     final wake = _wake;
 
-    if (wake == null) return 'Could not check. Pull down to try again.';
+    if (wake == null) return 'Could not check. Tap Check again.';
 
     final status = wake['status']?.toString();
     final reason = wake['reason']?.toString();
@@ -1653,8 +1653,8 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
           '"Allow this device to wake the computer".';
     }
 
-    if (status == 'unknown') {
-      return 'Could not check. Pull down to try again.';
+    if (status == 'unknown' || reason == 'check_failed') {
+      return 'Could not check. Tap Check again.';
     }
 
     return ApiService.wakeNotSupportedMessage;
@@ -1718,7 +1718,16 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
       );
     } else {
       final lidSupported = _lid?['supported'] == true;
+      final lidStatus = _lid?['status']?.toString();
+      final lidReason = _lid?['reason']?.toString();
+      final lidCheckFailed =
+          lidStatus == 'unknown' || lidReason == 'check_failed';
       final mode = _lid?['mode']?.toString() ?? 'windows_default';
+      final lidSubtitle = lidSupported
+          ? (_lidTitles[mode] ?? _lidTitles['windows_default']!)
+          : (lidCheckFailed
+              ? 'Could not check. Tap Check again.'
+              : 'Your laptop does not let My Cloud change this.');
 
       children.add(
         _card(
@@ -1729,9 +1738,7 @@ class _LaptopPowerSectionState extends State<_LaptopPowerSection> {
               style: TextStyle(color: AppColors.textPrimary),
             ),
             subtitle: Text(
-              lidSupported
-                  ? (_lidTitles[mode] ?? _lidTitles['windows_default']!)
-                  : 'Your laptop does not let My Cloud change this.',
+              lidSubtitle,
               style: const TextStyle(
                 color: AppColors.textSecondary,
                 fontSize: 12,
